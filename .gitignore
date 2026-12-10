@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+dist/
+build/
+*.egg-info/
+benchmark_out/
+.vcomp_tmp/
+vcomp.toml
