@@ -2,10 +2,11 @@
 
 独立可运行的 `uv` Python CLI 项目，聚焦**视觉透明（VMAF 93–95）下的极致体积压缩**，提供两种可自由切换的 AV1 10-bit 压缩模式：
 
-| 模式 | 定位 | 底层引擎 | 适用场景 |
+| 模式 | 定位 | 底层实现 | 适用场景 |
 | :--- | :--- | :--- | :--- |
-| **`practical`（日常最实用）** | 速度与体积平衡 | FFmpeg `libsvtav1` 10-bit (`preset 4`, `crf 22`, `tune=0`) + `libopus 128k` | 日常主力批量压缩，速度快、画质视觉透明 |
-| **`ultimate`（极致天花板）** | 单文件极限省空间 | Av1an 分镜目标质量 (`--target-quality 95`) + `SvtAv1EncApp` 10-bit + `libopus 128k` | 收藏归档，按镜头逐段锁死 VMAF，比静态 CRF 再省 15%–30% |
+| **`auto`（智能自适应 · 推荐）** | 7 步全自动“看片下菜碟” | ①元数据快检 → ②轻量体检 + Wavelet-MAD 噪点σ → ③四层锁参数(`DecisionTrace`) → ④范式路由 → ⑤中长片抽样二分搜 CRF (`xpsnr`/`vmaf`) → ⑥压制 → ⑦安全验收 | **日常主力首选**：短片秒级定参、中长片自动锁画质压到最小体积 |
+| **`practical`（手动日常）** | 手动指定 CRF 压制 | FFmpeg `libsvtav1` 10-bit + `libopus` | 需要固定 CRF 批量统一压制时 |
+| **`ultimate`（极致天花板）** | 单文件极限省空间 | Av1an 分镜目标质量 (`--target-quality 95`) + `SvtAv1EncApp` 10-bit + `libopus` | 多镜头长片收藏，按镜头逐段锁死 VMAF |
 
 ## 环境要求
 
@@ -34,20 +35,23 @@ uv run vcomp compress /path/to/video_or_dir
 ### 2. 命令行直达（适合批量处理）
 
 ```bash
-# 日常最实用模式（默认输出到同级 compressed/ 目录，不改原片）
-uv run vcomp compress /path/to/videos --mode practical --container mp4 --verify
+# 智能自适应模式（推荐！自动体检 + 四层决策追踪 + 中长片抽样搜 CRF）
+uv run vcomp compress /path/to/videos --mode auto --quality balanced
+
+# 仅跑体检与四层参数规划预览（不实际压制，看 DecisionTrace 决策依据）
+uv run vcomp compress /path/to/video.mp4 --mode auto --dry-run
+
+# 省空间 / 收藏档位自由切换（archival / balanced / compact / extreme）
+uv run vcomp compress /path/to/videos --mode auto --quality compact --container mp4
+
+# 日常手动指定 CRF 模式
+uv run vcomp compress /path/to/videos --mode practical --crf 32 --verify
 
 # 极致天花板模式（Av1an 分镜目标质量 VMAF 95，输出 MKV）
 uv run vcomp compress /path/to/video.mp4 --mode ultimate --container mkv --target-vmaf 95
 
-# 先预览待处理与自动跳过的文件清单（不实际压制）
-uv run vcomp compress /path/to/videos --mode practical --dry-run
-
-# 指定独立输出目录
-uv run vcomp compress /path/to/videos --mode practical --output-dir /path/to/out
-
 # 验收通过后直接替换原文件（保留原修改时间）
-uv run vcomp compress /path/to/videos --mode practical --replace
+uv run vcomp compress /path/to/videos --mode auto --replace
 ```
 
 ### 3. 持久化默认设置

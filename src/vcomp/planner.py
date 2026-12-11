@@ -1,0 +1,335 @@
+"""Steps 3 & 4: 4-Layer Parameter Planner with DecisionTrace + Paradigm Router."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from typing import Literal
+
+from pydantic import BaseModel
+
+from vcomp.config import ContentType, QualityTier, VcompConfig
+from vcomp.probe import VideoInfo
+from vcomp.triage import TriageReport
+
+DecisionOwner = Literal["encoder_native", "vcomp_table", "vcomp_heuristic", "user_override"]
+Paradigm = Literal["A_heuristic", "B_sample_search", "C_av1an"]
+
+
+class DecisionEntry(BaseModel):
+    """Explainable trace record for a single locked parameter."""
+
+    knob: str
+    value: str
+    owner: DecisionOwner
+    layer: str
+    reason: str
+
+
+class AdaptivePlan(BaseModel):
+    """Complete Step 3 & 4 output ready for Step 5 search or Step 6 encode."""
+
+    paradigm: Paradigm
+    paradigm_reason: str
+    target_vmaf: float
+    target_xpsnr: float
+    effective_config: VcompConfig
+    traces: list[DecisionEntry]
+
+
+# Layer 2 declarative quality tier table
+QUALITY_TIER_TABLE: dict[QualityTier, dict[str, float | int]] = {
+    QualityTier.ARCHIVAL: {
+        "base_crf": 26,
+        "preset": 4,
+        "audio_kbps": 128,
+        "target_vmaf": 95.0,
+        "target_xpsnr": 41.0,
+    },
+    QualityTier.BALANCED: {
+        "base_crf": 32,
+        "preset": 4,
+        "audio_kbps": 96,
+        "target_vmaf": 94.0,
+        "target_xpsnr": 39.5,
+    },
+    QualityTier.COMPACT: {
+        "base_crf": 36,
+        "preset": 5,
+        "audio_kbps": 64,
+        "target_vmaf": 92.0,
+        "target_xpsnr": 37.5,
+    },
+    QualityTier.EXTREME: {
+        "base_crf": 42,
+        "preset": 5,
+        "audio_kbps": 48,
+        "target_vmaf": 89.0,
+        "target_xpsnr": 35.5,
+    },
+}
+
+
+def detect_system_ram_gb() -> float | None:
+    """Detect total physical RAM in GB on macOS/Linux for safe worker budgeting."""
+    if sys.platform == "darwin":
+        res = subprocess.run(
+            ["sysctl", "-n", "hw.memsize"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip().isdigit():
+            return round(int(res.stdout.strip()) / (1024**3), 1)
+    return None
+
+
+def build_adaptive_plan(
+    info: VideoInfo,
+    triage: TriageReport,
+    base_config: VcompConfig,
+    user_overrides: set[str] | None = None,
+    system_ram_gb: float | None = None,
+) -> AdaptivePlan:
+    """Build a 4-layer adaptive encoding plan + paradigm route with full DecisionTrace."""
+    overrides = user_overrides or set()
+    ram_gb = system_ram_gb if system_ram_gb is not None else detect_system_ram_gb()
+    traces: list[DecisionEntry] = []
+
+    tier_spec = QUALITY_TIER_TABLE[base_config.quality_tier]
+    updates: dict[str, object] = {}
+
+    # ── Layer 1: SVT-AV1 4.x built-in self-adaptive defaults ──
+    updates["scm"] = 2
+    updates["enable_variance_boost"] = True
+    traces.append(
+        DecisionEntry(
+            knob="scm / aq-mode / scd / variance-boost",
+            value="scm=2, aq-mode=2, scd=1, variance-boost=1",
+            owner="encoder_native",
+            layer="Layer 1",
+            reason="SVT-AV1 4.x 内部原生自适应，直接交由编码器逐块调节",
+        )
+    )
+
+    # ── Layer 2: Declarative profile table ──
+    base_crf = int(tier_spec["base_crf"])
+    base_preset = int(tier_spec["preset"])
+    base_audio_kbps = int(tier_spec["audio_kbps"])
+    target_vmaf = float(tier_spec["target_vmaf"])
+    target_xpsnr = float(tier_spec["target_xpsnr"])
+
+    # Map detected content to ContentType unless user forced content_type
+    if "content_type" in overrides:
+        content_type = base_config.content_type
+        traces.append(
+            DecisionEntry(
+                knob="content_type",
+                value=content_type.value,
+                owner="user_override",
+                layer="Layer 4",
+                reason="用户显式指定片源类型",
+            )
+        )
+    else:
+        content_type = (
+            ContentType.SCREEN
+            if triage.detected_content == "screen"
+            else ContentType.LIVE
+        )
+        updates["content_type"] = content_type
+        traces.append(
+            DecisionEntry(
+                knob="content_type",
+                value=f"{content_type.value} (体检: {triage.detected_content})",
+                owner="vcomp_table",
+                layer="Layer 2",
+                reason=f"YDIF中位={triage.ydif_median}, 重复帧={triage.duplicate_ratio*100:.0f}%",
+            )
+        )
+
+    updates["preset"] = base_preset
+    traces.append(
+        DecisionEntry(
+            knob="pix_fmt / tune / preset",
+            value=f"yuv420p10le, tune=0, preset={base_preset}",
+            owner="vcomp_table",
+            layer="Layer 2",
+            reason=f"档位 {base_config.quality_tier.value} 策略表（10-bit 防色带省 5-12%）",
+        )
+    )
+
+    # ── Layer 3: Bounded heuristic modifiers ──
+    # 3a. Wavelet-MAD noise sigma -> film-grain & film-grain-denoise
+    if content_type in (ContentType.ANIME, ContentType.SCREEN):
+        fg, fg_denoise = 0, 0
+        fg_reason = f"{content_type.value} 片源关闭颗粒合成保护锐利线条/文字"
+    elif triage.noise_sigma < 2.0:
+        fg, fg_denoise = 0, 0
+        fg_reason = f"实测 Wavelet-MAD σ={triage.noise_sigma:.2f} < 2.0（干净数码源，关闭 FGS 提速 ~3-4× 且防涂抹）"
+    elif triage.noise_sigma <= 5.0:
+        fg, fg_denoise = 6, 1
+        fg_reason = f"实测 Wavelet-MAD σ={triage.noise_sigma:.2f}（轻中度颗粒，轻度 FGS + 滤噪）"
+    else:
+        fg, fg_denoise = 12, 1
+        fg_reason = f"实测 Wavelet-MAD σ={triage.noise_sigma:.2f} > 5.0（高噪/胶片源，启用 FGS 降噪省 15-30%）"
+
+    updates["film_grain"] = fg
+    updates["film_grain_denoise"] = fg_denoise
+    traces.append(
+        DecisionEntry(
+            knob="film-grain / denoise",
+            value=f"film-grain={fg}, denoise={fg_denoise}",
+            owner="vcomp_heuristic",
+            layer="Layer 3",
+            reason=fg_reason,
+        )
+    )
+
+    # 3b. Auto-crop black bars
+    if base_config.auto_crop and triage.detected_crop:
+        updates["crop_filter"] = triage.detected_crop
+        traces.append(
+            DecisionEntry(
+                knob="crop",
+                value=triage.detected_crop,
+                owner="vcomp_heuristic",
+                layer="Layer 3",
+                reason=f"多点 cropdetect 一致检测到 {triage.black_bar_ratio*100:.1f}% 黑边，自动裁切",
+            )
+        )
+    else:
+        updates["crop_filter"] = None
+        traces.append(
+            DecisionEntry(
+                knob="crop",
+                value="不裁切",
+                owner="vcomp_heuristic",
+                layer="Layer 3",
+                reason="无显著黑边（< 5%）或已关闭自动裁切",
+            )
+        )
+
+    # 3c. Screen VFR deduplication
+    if content_type == ContentType.SCREEN and triage.duplicate_ratio >= 0.50:
+        updates["screen_vfr"] = True
+        updates["scm"] = 1
+        traces.append(
+            DecisionEntry(
+                knob="screen_vfr / scm",
+                value="mpdecimate VFR + scm=1",
+                owner="vcomp_heuristic",
+                layer="Layer 3",
+                reason=f"重复帧占比 {triage.duplicate_ratio*100:.0f}% ≥ 50%，启用 VFR 抽帧与屏幕模式",
+            )
+        )
+    else:
+        updates["screen_vfr"] = False
+
+    # 3d. Audio tier & anti-upsampling guardrail
+    if not info.has_audio:
+        updates["audio_mono_voip"] = False
+        traces.append(
+            DecisionEntry(
+                knob="audio",
+                value="无音轨 (-an)",
+                owner="vcomp_heuristic",
+                layer="Layer 3",
+                reason="源视频不包含音频流",
+            )
+        )
+    elif content_type == ContentType.SCREEN:
+        updates["audio_mono_voip"] = True
+        updates["audio_bitrate_kbps"] = 32
+        traces.append(
+            DecisionEntry(
+                knob="audio",
+                value="libopus 32k 单声道 voip",
+                owner="vcomp_heuristic",
+                layer="Layer 3",
+                reason="录屏/网课人声优先，单声道 VOIP 极省空间",
+            )
+        )
+    else:
+        updates["audio_mono_voip"] = False
+        # Never upsample audio above source bitrate
+        if info.audio_bitrate_kbps > 0:
+            capped_abr = max(32, min(base_audio_kbps, int(info.audio_bitrate_kbps)))
+        else:
+            capped_abr = base_audio_kbps
+        updates["audio_bitrate_kbps"] = capped_abr
+        if info.audio_codec == "opus" and info.audio_bitrate_kbps <= capped_abr + 16:
+            audio_desc = f"copy (原片已是 {info.audio_bitrate_kbps:.0f}k Opus)"
+        else:
+            audio_desc = f"libopus {capped_abr}k 立体声 (原 {info.audio_bitrate_kbps:.0f}k {info.audio_codec})"
+        traces.append(
+            DecisionEntry(
+                knob="audio",
+                value=audio_desc,
+                owner="vcomp_heuristic",
+                layer="Layer 3",
+                reason="按质量档位分档且严格禁止音频升码",
+            )
+        )
+
+    # 3e. Heuristic CRF adjustment for Paradigm A (short clips)
+    crf_adj = 0
+    if triage.detected_content == "low_motion":
+        crf_adj = 4
+    elif triage.detected_content == "screen":
+        crf_adj = 6
+    elif triage.ydif_median > 20.0:
+        crf_adj = -2
+    heuristic_crf = max(18, min(48, base_crf + crf_adj))
+    updates["crf"] = heuristic_crf
+
+    # ── Step 4: Paradigm routing ──
+    if "crf" in overrides:
+        paradigm: Paradigm = "A_heuristic"
+        paradigm_reason = f"用户显式锁定 --crf {base_config.crf}，跳过抽样搜索直接压制"
+    elif info.duration < 300.0:
+        paradigm = "A_heuristic"
+        paradigm_reason = (
+            f"短片 ({info.duration:.0f}s < 300s) 走范式 A：直接采用规则推荐 CRF {heuristic_crf}，"
+            "避免抽样耗时接近正式压制"
+        )
+    else:
+        paradigm = "B_sample_search"
+        ram_note = f"，本机 {ram_gb:.0f} GB 内存单进程低开销" if ram_gb else ""
+        paradigm_reason = (
+            f"中长片 ({info.duration/60:.1f} 分钟 ≥ 5 分钟{ram_note}) 走范式 B："
+            f"3 段抽样闭环二分搜 CRF (目标 {base_config.search_metric.upper()})"
+        )
+
+    # ── Layer 4: Explicit user CLI overrides always win ──
+    override_keys = [
+        "crf",
+        "preset",
+        "audio_bitrate_kbps",
+        "film_grain",
+        "film_grain_denoise",
+        "scm",
+    ]
+    for key in override_keys:
+        if key in overrides:
+            val = getattr(base_config, key)
+            updates[key] = val
+            traces.append(
+                DecisionEntry(
+                    knob=key,
+                    value=str(val),
+                    owner="user_override",
+                    layer="Layer 4",
+                    reason="用户显式传入参数，覆盖自动决策",
+                )
+            )
+
+    effective_cfg = base_config.model_copy(update=updates)
+    return AdaptivePlan(
+        paradigm=paradigm,
+        paradigm_reason=paradigm_reason,
+        target_vmaf=target_vmaf,
+        target_xpsnr=target_xpsnr,
+        effective_config=effective_cfg,
+        traces=traces,
+    )

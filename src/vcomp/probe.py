@@ -27,6 +27,9 @@ class VideoInfo(BaseModel):
     audio_codec: str = ""
     audio_bitrate_kbps: float = 0.0
     audio_channels: int = 0
+    is_hw_bloated: bool = False
+    is_hdr: bool = False
+    encoder_tag: str = ""
 
     @property
     def size_mb(self) -> float:
@@ -108,6 +111,12 @@ def probe_video(path: Path) -> VideoInfo:
     if v_bitrate_bps <= 0:
         v_bitrate_bps = max(0.0, total_bitrate_bps - a_bitrate_bps)
 
+    tags = {str(k).lower(): str(v) for k, v in (fmt.get("tags") or {}).items()}
+    is_hw_bloated = tags.get("hw") == "1" or tags.get("te_is_reencode") == "1"
+    color_transfer = str(v_stream.get("color_transfer", "")).lower()
+    color_primaries = str(v_stream.get("color_primaries", "")).lower()
+    is_hdr = color_transfer in ("smpte2084", "arib-std-b67") or color_primaries == "bt2020"
+
     return VideoInfo(
         path=path,
         size_bytes=size_bytes,
@@ -122,6 +131,9 @@ def probe_video(path: Path) -> VideoInfo:
         audio_codec=str(a_stream.get("codec_name", "")).lower() if a_stream else "",
         audio_bitrate_kbps=round(a_bitrate_bps / 1000.0, 1),
         audio_channels=int(a_stream.get("channels", 0)) if a_stream else 0,
+        is_hw_bloated=is_hw_bloated,
+        is_hdr=is_hdr,
+        encoder_tag=tags.get("encoder", ""),
     )
 
 

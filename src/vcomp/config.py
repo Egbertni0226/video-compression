@@ -6,16 +6,26 @@ import os
 import tomllib
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 
 class CompressionMode(StrEnum):
-    """Two selectable Option-1 AV1 compression modes."""
+    """Selectable AV1 compression modes."""
 
+    AUTO = "auto"  # 7-step content-adaptive engine (triage -> 4-layer planner -> route -> search)
     PRACTICAL = "practical"  # Daily practical: FFmpeg SVT-AV1 10-bit CRF
     ULTIMATE = "ultimate"  # Ultimate ceiling: Av1an per-shot target quality (VMAF)
+
+
+class QualityTier(StrEnum):
+    """High-level quality vs. space trade-off tier for auto mode."""
+
+    ARCHIVAL = "archival"  # Visually lossless archival (VMAF ~95 / XPSNR ~41 dB)
+    BALANCED = "balanced"  # Daily sweet spot (VMAF ~94 / XPSNR ~39.5 dB)
+    COMPACT = "compact"  # Space-saver (VMAF ~92 / XPSNR ~37.5 dB)
+    EXTREME = "extreme"  # Maximum space reduction (VMAF ~89 / XPSNR ~35.5 dB)
 
 
 class ContainerFormat(StrEnum):
@@ -28,7 +38,7 @@ class ContainerFormat(StrEnum):
 class ContentType(StrEnum):
     """Source content type for encoder psychovisual tuning."""
 
-    LIVE = "live"  # Real-world footage / film (light FGS grain preservation)
+    LIVE = "live"  # Real-world footage / film
     ANIME = "anime"  # 2D animation (no FGS, clean gradients)
     SCREEN = "screen"  # Screen recording / slides (screen content mode, optional VFR)
 
@@ -37,8 +47,12 @@ class VcompConfig(BaseModel):
     """User-configurable settings for video compression."""
 
     mode: CompressionMode = Field(
-        default=CompressionMode.PRACTICAL,
-        description="Compression mode: practical (FFmpeg SVT-AV1) or ultimate (Av1an VMAF target quality)",
+        default=CompressionMode.AUTO,
+        description="Compression mode: auto (content-adaptive), practical (FFmpeg SVT-AV1), or ultimate (Av1an)",
+    )
+    quality_tier: QualityTier = Field(
+        default=QualityTier.BALANCED,
+        description="Quality tier for auto mode: archival, balanced, compact, or extreme",
     )
     container: ContainerFormat = Field(
         default=ContainerFormat.MP4,
@@ -49,9 +63,25 @@ class VcompConfig(BaseModel):
         description="Source content type: live, anime, or screen",
     )
 
-    # Practical mode (FFmpeg SVT-AV1) tuning
-    crf: int = Field(default=22, ge=10, le=50, description="SVT-AV1 CRF value for practical mode")
+    # Practical / auto mode (FFmpeg SVT-AV1) tuning
+    crf: int = Field(default=28, ge=10, le=55, description="SVT-AV1 CRF value")
     preset: int = Field(default=4, ge=0, le=12, description="SVT-AV1 preset (lower = slower/smaller)")
+
+    # Auto mode closed-loop sample search
+    search_metric: Literal["xpsnr", "vmaf"] = Field(
+        default="xpsnr",
+        description="Perceptual metric for Paradigm B sample CRF search: xpsnr (fast) or vmaf",
+    )
+    max_encoded_percent: float = Field(
+        default=80.0,
+        ge=10.0,
+        le=99.0,
+        description="Guardrail: abort sample search if predicted size exceeds this % of source",
+    )
+    auto_crop: bool = Field(
+        default=True,
+        description="Automatically crop detected black bars (>= 5% frame area) in auto mode",
+    )
 
     # Ultimate mode (Av1an) tuning
     target_vmaf: float = Field(
@@ -64,25 +94,49 @@ class VcompConfig(BaseModel):
         default=0,
         ge=0,
         le=64,
-        description="Number of Av1an workers (0 = auto based on CPU cores)",
+        description="Number of Av1an workers (0 = auto based on CPU cores & RAM)",
     )
     av1an_chunk_method: str = Field(
         default="hybrid",
         description="Av1an chunk method: hybrid (FFmpeg-based, zero VS plugin setup) or lsmash/bestsource",
     )
 
-    # Psychovisual / audio tuning
+    # Psychovisual, filter & audio tuning
     film_grain: int = Field(
-        default=10,
+        default=0,
         ge=0,
         le=50,
-        description="SVT-AV1 film-grain level for live content (ignored for anime/screen)",
+        description="SVT-AV1 film-grain level (0 = off; auto mode derives from Wavelet-MAD sigma)",
+    )
+    film_grain_denoise: int = Field(
+        default=0,
+        ge=0,
+        le=1,
+        description="SVT-AV1 internal FGS denoiser (0 = off, 1 = denoise before encoding)",
+    )
+    enable_variance_boost: bool = Field(
+        default=True,
+        description="Enable SVT-AV1 variance boost to protect dark/skin/gradient regions",
+    )
+    scm: int = Field(
+        default=2,
+        ge=0,
+        le=3,
+        description="SVT-AV1 screen content mode (0=off, 1=on, 2=content-adaptive, 3=anti-alias aware)",
+    )
+    crop_filter: str | None = Field(
+        default=None,
+        description="Optional FFmpeg crop expression (e.g. '1920:800:0:140')",
     )
     audio_bitrate_kbps: int = Field(
-        default=128,
-        ge=32,
+        default=96,
+        ge=24,
         le=320,
         description="Opus audio target bitrate in kbps",
+    )
+    audio_mono_voip: bool = Field(
+        default=False,
+        description="Encode audio as mono Opus VOIP (24-32k) for pure speech/screen recordings",
     )
     screen_vfr: bool = Field(
         default=False,
@@ -111,12 +165,14 @@ class VcompConfig(BaseModel):
         description="Keep Av1an temporary working directory after completion",
     )
 
-    def resolved_workers(self) -> int:
+    def resolved_workers(self, ram_gb: float | None = None) -> int:
         if self.av1an_workers > 0:
             return self.av1an_workers
         cpu_count = os.cpu_count() or 4
-        # On Apple Silicon, half of logical cores (clamped 2..6) gives good throughput without RAM thrashing
-        return max(2, min(6, cpu_count // 2))
+        by_cpu = max(2, min(6, cpu_count // 2))
+        if ram_gb is not None and ram_gb <= 10.0:
+            return min(2, by_cpu)
+        return by_cpu
 
 
 DEFAULT_CONFIG_FILENAME = "vcomp.toml"

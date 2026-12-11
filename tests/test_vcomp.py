@@ -8,21 +8,25 @@ from vcomp.config import (
     CompressionMode,
     ContainerFormat,
     ContentType,
+    QualityTier,
     VcompConfig,
     load_config,
     save_config,
 )
 from vcomp.encoders.av1an_av1 import build_av1an_command
 from vcomp.encoders.ffmpeg_av1 import build_ffmpeg_command
+from vcomp.planner import build_adaptive_plan
 from vcomp.probe import VideoInfo, discover_videos, should_skip
 from vcomp.profiles import (
     build_audio_args,
     build_svtav1_params,
+    build_video_filter_args,
     compute_keyint_frames,
     format_av1an_svtav1_params,
     format_ffmpeg_svtav1_params,
 )
 from vcomp.runner import resolve_output_path
+from vcomp.triage import TriageReport, classify_content
 
 
 def _sample_info(**overrides: object) -> VideoInfo:
@@ -90,7 +94,8 @@ def test_svtav1_params_by_content_type() -> None:
     live_params = build_svtav1_params(live_cfg, fps=30.0)
     assert live_params["film-grain"] == "12"
     assert live_params["film-grain-denoise"] == "0"
-    assert "scm" not in live_params
+    assert live_params["scm"] == "2"
+    assert live_params["aq-mode"] == "2"
 
     anime_cfg = VcompConfig(content_type=ContentType.ANIME, film_grain=12)
     anime_params = build_svtav1_params(anime_cfg, fps=24.0)
@@ -170,3 +175,73 @@ def test_resolve_output_path_and_discovery(tmp_path: Path) -> None:
     cfg_replace = VcompConfig(container=ContainerFormat.MP4, replace_original=True)
     out_rep = resolve_output_path(vid, root_dir=tmp_path, config=cfg_replace)
     assert out_rep == sub / "clip.mp4"
+
+
+def test_triage_classify_content() -> None:
+    assert classify_content(ydif_mean=0.2, ydif_median=0.05, duplicate_ratio=0.75) == "screen"
+    assert classify_content(ydif_mean=0.63, ydif_median=0.40, duplicate_ratio=0.10) == "low_motion"
+    assert classify_content(ydif_mean=18.34, ydif_median=13.28, duplicate_ratio=0.0) == "live"
+
+
+def test_adaptive_planner_clean_long_video_routes_to_paradigm_b() -> None:
+    info = _sample_info(duration=704.2, width=1080, height=1440, audio_bitrate_kbps=192.0)
+    triage = TriageReport(
+        ydif_mean=18.34,
+        ydif_median=13.28,
+        duplicate_ratio=0.0,
+        noise_sigma=0.0,
+        detected_crop=None,
+        detected_content="live",
+    )
+    cfg = VcompConfig(mode=CompressionMode.AUTO, quality_tier=QualityTier.BALANCED)
+    plan = build_adaptive_plan(info, triage, cfg, system_ram_gb=8.0)
+
+    assert plan.paradigm == "B_sample_search"
+    assert plan.effective_config.film_grain == 0
+    assert plan.effective_config.film_grain_denoise == 0
+    assert plan.effective_config.audio_bitrate_kbps == 96
+    assert plan.effective_config.scm == 2
+    assert any(t.owner == "encoder_native" for t in plan.traces)
+    assert any(t.owner == "vcomp_heuristic" for t in plan.traces)
+
+
+def test_adaptive_planner_grainy_short_video_and_user_override() -> None:
+    info = _sample_info(duration=120.0, audio_bitrate_kbps=64.0)
+    triage = TriageReport(
+        ydif_mean=4.0,
+        ydif_median=3.2,
+        noise_sigma=7.5,
+        detected_crop="720:960:0:160",
+        black_bar_ratio=0.25,
+        detected_content="live",
+    )
+    cfg = VcompConfig(mode=CompressionMode.AUTO, crf=26, quality_tier=QualityTier.BALANCED)
+    plan = build_adaptive_plan(info, triage, cfg, user_overrides={"crf"})
+
+    assert plan.paradigm == "A_heuristic"
+    assert plan.effective_config.crf == 26  # Layer 4 user override wins
+    assert plan.effective_config.film_grain == 12
+    assert plan.effective_config.film_grain_denoise == 1
+    assert plan.effective_config.crop_filter == "720:960:0:160"
+    # Anti-upsampling guardrail: source audio is 64k, must not upsample to 96k
+    assert plan.effective_config.audio_bitrate_kbps == 64
+
+    vf_args = build_video_filter_args(plan.effective_config)
+    assert vf_args == ["-vf", "crop=720:960:0:160"]
+
+
+def test_adaptive_planner_screen_recording_enables_vfr_and_voip() -> None:
+    info = _sample_info(duration=180.0, audio_bitrate_kbps=128.0)
+    triage = TriageReport(
+        ydif_mean=0.3,
+        ydif_median=0.02,
+        duplicate_ratio=0.80,
+        noise_sigma=0.1,
+        detected_content="screen",
+    )
+    plan = build_adaptive_plan(info, triage, VcompConfig(mode=CompressionMode.AUTO))
+    assert plan.effective_config.content_type == ContentType.SCREEN
+    assert plan.effective_config.screen_vfr is True
+    assert plan.effective_config.audio_mono_voip is True
+    assert plan.effective_config.scm == 1
+    assert "-application" in build_audio_args(info, plan.effective_config)

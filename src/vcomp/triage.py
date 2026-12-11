@@ -1,0 +1,211 @@
+"""Step 2: Lightweight content triage (YDIF motion, cropdetect, scdet, Wavelet-MAD noise sigma)."""
+
+from __future__ import annotations
+
+import re
+import statistics
+import subprocess
+import tempfile
+import time
+from collections import Counter
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel
+
+from vcomp.probe import VideoInfo
+
+
+class TriageReport(BaseModel):
+    """Structured content characteristics extracted in a ~2-3s lightweight pass."""
+
+    ydif_mean: float = 0.0
+    ydif_median: float = 0.0
+    ydif_max: float = 0.0
+    duplicate_ratio: float = 0.0
+    scene_cuts_per_min: float = 0.0
+    noise_sigma: float = 0.0
+    detected_crop: str | None = None
+    black_bar_ratio: float = 0.0
+    detected_content: Literal["screen", "low_motion", "live"] = "live"
+    elapsed_seconds: float = 0.0
+
+
+def _sample_timestamps(duration: float, count: int, segment_len: float) -> list[float]:
+    """Choose evenly spaced seek timestamps safely inside the video duration."""
+    if duration <= segment_len * 1.5 or duration <= 0:
+        return [0.0]
+    usable = max(0.0, duration - segment_len)
+    if count <= 1:
+        return [round(usable * 0.5, 2)]
+    fractions = [0.15 + 0.70 * (i / (count - 1)) for i in range(count)]
+    return [round(usable * frac, 2) for frac in fractions]
+
+
+def _parse_crop_dimensions(crop_expr: str) -> tuple[int, int] | None:
+    parts = crop_expr.split(":")
+    if len(parts) != 4:
+        return None
+    try:
+        return int(parts[0]), int(parts[1])
+    except ValueError:
+        return None
+
+
+def estimate_wavelet_mad_sigma(
+    path: Path,
+    width: int,
+    height: int,
+    duration: float,
+    num_frames: int = 5,
+    stride: int = 4,
+) -> float:
+    """Estimate native-resolution luma noise sigma via 2D Haar diagonal subband (HH1) MAD."""
+    if width < 16 or height < 16:
+        return 0.0
+
+    timestamps = _sample_timestamps(duration, count=num_frames, segment_len=1.0)
+    sigmas: list[float] = []
+
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        for idx, ss in enumerate(timestamps):
+            raw_path = td_path / f"frame_{idx}.gray"
+            cmd = [
+                "ffmpeg",
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                str(ss),
+                "-i",
+                str(path),
+                "-vframes",
+                "1",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "gray",
+                str(raw_path),
+            ]
+            res = subprocess.run(cmd, capture_output=True, check=False)
+            if res.returncode != 0 or not raw_path.exists():
+                continue
+
+            buf = raw_path.read_bytes()
+            if len(buf) < width * height:
+                continue
+
+            # 2D Haar HH1 diagonal detail: ((I00 - I01) - (I10 - I11)) / 2
+            hh_abs: list[float] = []
+            for y in range(0, height - 1, stride):
+                r0 = y * width
+                r1 = (y + 1) * width
+                for x in range(0, width - 1, stride):
+                    val = ((buf[r0 + x] - buf[r0 + x + 1]) - (buf[r1 + x] - buf[r1 + x + 1])) * 0.5
+                    hh_abs.append(abs(val))
+
+            if hh_abs:
+                mad = statistics.median(hh_abs)
+                sigmas.append(mad / 0.6745)
+
+    if not sigmas:
+        return 0.0
+    return round(statistics.median(sigmas), 2)
+
+
+def classify_content(
+    ydif_mean: float,
+    ydif_median: float,
+    duplicate_ratio: float,
+) -> Literal["screen", "low_motion", "live"]:
+    """Classify source into screen recording, low-motion static shot, or live-action."""
+    if duplicate_ratio >= 0.50 and ydif_median < 0.5:
+        return "screen"
+    if ydif_median < 1.5 and ydif_mean < 3.0:
+        return "low_motion"
+    return "live"
+
+
+def run_triage(info: VideoInfo) -> TriageReport:
+    """Run fast multi-segment triage (YDIF, cropdetect, scdet) + Wavelet-MAD noise sigma."""
+    t0 = time.perf_counter()
+
+    seg_len = min(15.0, max(3.0, info.duration))
+    timestamps = _sample_timestamps(info.duration, count=3, segment_len=seg_len)
+
+    ydifs: list[float] = []
+    crops: list[str] = []
+    sc_count = 0
+    sampled_seconds = 0.0
+
+    for ss in timestamps:
+        actual_t = min(seg_len, max(1.0, info.duration - ss)) if info.duration > 0 else seg_len
+        sampled_seconds += actual_t
+        cmd = [
+            "ffmpeg",
+            "-hide_banner",
+            "-ss",
+            str(ss),
+            "-t",
+            str(round(actual_t, 2)),
+            "-i",
+            str(info.path),
+            "-an",
+            "-vf",
+            "cropdetect=24:2:0,fps=2,scale=640:-2,signalstats,"
+            "metadata=print:key=lavfi.signalstats.YDIF,scdet=threshold=10",
+            "-f",
+            "null",
+            "-",
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        text = res.stderr
+        ydifs.extend(float(m) for m in re.findall(r"lavfi\.signalstats\.YDIF=([0-9.]+)", text))
+        crops.extend(re.findall(r"crop=([0-9]+:[0-9]+:[0-9]+:[0-9]+)", text))
+        sc_count += len(re.findall(r"lavfi\.scd\.score:\s*([0-9.]+)", text))
+
+    # Drop the very first YDIF=0 per segment if needed, compute robust stats
+    ydif_mean = round(statistics.mean(ydifs), 2) if ydifs else 0.0
+    ydif_median = round(statistics.median(ydifs), 2) if ydifs else 0.0
+    ydif_max = round(max(ydifs), 2) if ydifs else 0.0
+    dup_ratio = (
+        round(sum(1 for y in ydifs if y < 0.08) / len(ydifs), 3) if ydifs else 0.0
+    )
+    cuts_per_min = (
+        round(sc_count / (sampled_seconds / 60.0), 2) if sampled_seconds > 0 else 0.0
+    )
+
+    # Conservative multi-point black bar crop consensus (>= 85% agreement & >= 5% bar area)
+    detected_crop: str | None = None
+    black_bar_ratio = 0.0
+    if crops and info.width > 0 and info.height > 0:
+        top_crop, top_cnt = Counter(crops).most_common(1)[0]
+        agreement = top_cnt / len(crops)
+        dims = _parse_crop_dimensions(top_crop)
+        if agreement >= 0.85 and dims is not None:
+            cw, ch = dims
+            if cw > 0 and ch > 0 and (cw < info.width or ch < info.height):
+                area_ratio = 1.0 - (cw * ch) / (info.width * info.height)
+                black_bar_ratio = round(max(0.0, area_ratio), 3)
+                if black_bar_ratio >= 0.05:
+                    detected_crop = top_crop
+
+    noise_sigma = estimate_wavelet_mad_sigma(
+        info.path, info.width, info.height, info.duration
+    )
+    detected_content = classify_content(ydif_mean, ydif_median, dup_ratio)
+
+    return TriageReport(
+        ydif_mean=ydif_mean,
+        ydif_median=ydif_median,
+        ydif_max=ydif_max,
+        duplicate_ratio=dup_ratio,
+        scene_cuts_per_min=cuts_per_min,
+        noise_sigma=noise_sigma,
+        detected_crop=detected_crop,
+        black_bar_ratio=black_bar_ratio,
+        detected_content=detected_content,
+        elapsed_seconds=round(time.perf_counter() - t0, 2),
+    )

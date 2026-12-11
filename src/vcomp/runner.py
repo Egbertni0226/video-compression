@@ -1,4 +1,4 @@
-"""Batch orchestration, safe atomic file placement, and Rich summary reporting."""
+"""Batch orchestration, 7-step auto pipeline, safe atomic placement, and Rich reporting."""
 
 from __future__ import annotations
 
@@ -24,7 +24,10 @@ from rich.table import Table
 from vcomp.config import CompressionMode, VcompConfig
 from vcomp.encoders.av1an_av1 import encode_ultimate
 from vcomp.encoders.ffmpeg_av1 import encode_practical
+from vcomp.planner import AdaptivePlan, build_adaptive_plan
 from vcomp.probe import discover_videos, probe_video, should_skip
+from vcomp.searcher import search_optimal_crf
+from vcomp.triage import run_triage
 from vcomp.verifier import verify_output
 
 
@@ -76,14 +79,41 @@ def _preserve_timestamps(src: Path, dst: Path) -> None:
     os.utime(dst, (st.st_atime, st.st_mtime))
 
 
+def _print_decision_trace(plan: AdaptivePlan, console: Console) -> None:
+    owner_labels = {
+        "encoder_native": "[green]编码器原生[/green]",
+        "vcomp_table": "[magenta]自研策略表[/magenta]",
+        "vcomp_heuristic": "[cyan]自研启发式[/cyan]",
+        "user_override": "[yellow]用户覆盖[/yellow]",
+    }
+    table = Table(title="③ 四层参数决策追踪单 (DecisionTrace)", show_lines=False)
+    table.add_column("参数项", style="bold")
+    table.add_column("锁定值", style="cyan")
+    table.add_column("负责方", justify="center")
+    table.add_column("层级", justify="center")
+    table.add_column("依据说明", overflow="fold")
+
+    for entry in plan.traces:
+        table.add_row(
+            entry.knob,
+            entry.value,
+            owner_labels[entry.owner],
+            entry.layer,
+            entry.reason,
+        )
+    console.print(table)
+    console.print(f"[bold yellow]④ 范式路由:[/bold yellow] {plan.paradigm_reason}")
+
+
 def compress_single(
     input_path: Path,
     output_path: Path,
     config: VcompConfig,
     console: Console,
     dry_run: bool = False,
+    user_overrides: set[str] | None = None,
 ) -> TaskResult:
-    """Probe, encode, verify, and atomically finalize a single video file."""
+    """Probe, (optionally triage/plan/search), encode, verify, and atomically finalize."""
     try:
         info = probe_video(input_path)
     except Exception as exc:
@@ -102,23 +132,82 @@ def compress_single(
             original_size_bytes=info.size_bytes,
         )
 
+    effective_cfg = config
+    plan: AdaptivePlan | None = None
+
+    if config.mode == CompressionMode.AUTO:
+        console.print(f"[dim]  ② 正在执行轻量体检 (YDIF / 黑边 / Wavelet-MAD 噪点 σ)...[/dim]")
+        triage = run_triage(info)
+        console.print(
+            f"[dim]     完成 ({triage.elapsed_seconds:.2f}s): "
+            f"YDIF均值={triage.ydif_mean}, 中位={triage.ydif_median}, "
+            f"噪点σ={triage.noise_sigma}, 画像={triage.detected_content}[/dim]"
+        )
+        plan = build_adaptive_plan(info, triage, config, user_overrides=user_overrides)
+        _print_decision_trace(plan, console)
+        effective_cfg = plan.effective_config
+
     if dry_run:
+        note = (
+            f"范式={plan.paradigm}, 预设CRF={effective_cfg.crf}, fgs={effective_cfg.film_grain}"
+            if plan is not None
+            else f"{info.video_codec} {info.width}x{info.height} {info.video_bitrate_kbps:.0f} kbps"
+        )
         return TaskResult(
             input_path=input_path,
             output_path=output_path,
             status="dry_run",
-            reason=f"{info.video_codec} {info.width}x{info.height} {info.video_bitrate_kbps:.0f} kbps",
+            reason=note,
             original_size_bytes=info.size_bytes,
         )
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = output_path.with_name(
-        f".{output_path.stem}.vcomp_tmp.{config.container.value}"
+        f".{output_path.stem}.vcomp_tmp.{effective_cfg.container.value}"
     )
 
     t0 = time.perf_counter()
     try:
-        if config.mode == CompressionMode.PRACTICAL:
+        # Step 5: Paradigm B closed-loop sample CRF search
+        if plan is not None and plan.paradigm == "B_sample_search":
+            target_val = (
+                plan.target_xpsnr if effective_cfg.search_metric == "xpsnr" else plan.target_vmaf
+            )
+            console.print(
+                f"[bold cyan]⑤ 抽样闭环二分搜 CRF[/bold cyan] "
+                f"(目标 {effective_cfg.search_metric.upper()} ≥ {target_val})..."
+            )
+            search_res = search_optimal_crf(
+                info,
+                plan,
+                on_probe=lambda pt: console.print(
+                    f"[dim]     探针 CRF {pt.crf:2d} → {pt.metric.upper()}={pt.score:.2f} | "
+                    f"外推全片 {pt.est_full_mb:.1f} MB ({pt.est_percent:.1f}%) | {pt.elapsed_seconds:.1f}s[/dim]"
+                ),
+            )
+            if search_res.aborted_by_size_cap:
+                return TaskResult(
+                    input_path=input_path,
+                    status="skipped",
+                    reason=(
+                        f"抽样预测体积 {search_res.est_full_mb:.1f} MB "
+                        f"({search_res.est_percent:.1f}% > 上限 {effective_cfg.max_encoded_percent:.0f}%)，已中止"
+                    ),
+                    original_size_bytes=info.size_bytes,
+                    elapsed_seconds=time.perf_counter() - t0,
+                )
+            effective_cfg = effective_cfg.model_copy(update={"crf": search_res.best_crf})
+            console.print(
+                f"[bold green]     ★ 锁定 CRF {search_res.best_crf}[/bold green] "
+                f"({search_res.metric.upper()}={search_res.best_score:.2f}, "
+                f"预计 {search_res.est_full_mb:.1f} MB)"
+            )
+
+        # Step 6: Execute encoding
+        use_ultimate = effective_cfg.mode == CompressionMode.ULTIMATE or (
+            plan is not None and plan.paradigm == "C_av1an"
+        )
+        if not use_ultimate:
             with Progress(
                 SpinnerColumn(),
                 TextColumn("[bold cyan]{task.description}"),
@@ -129,25 +218,28 @@ def compress_single(
                 console=console,
                 transient=True,
             ) as progress:
-                task_id = progress.add_task(f"压制 {input_path.name}", total=100.0)
+                task_id = progress.add_task(
+                    f"⑥ 压制 {input_path.name} (CRF {effective_cfg.crf})", total=100.0
+                )
                 encode_practical(
                     input_path,
                     tmp_path,
                     info,
-                    config,
+                    effective_cfg,
                     on_progress=lambda pct: progress.update(task_id, completed=pct),
                 )
         else:
             console.print(
                 f"[bold magenta]▶ Av1an 极致压制[/bold magenta] {input_path.name} "
-                f"(目标 VMAF {config.target_vmaf}, workers={config.resolved_workers()})"
+                f"(目标 VMAF {effective_cfg.target_vmaf}, workers={effective_cfg.resolved_workers()})"
             )
-            encode_ultimate(input_path, tmp_path, info, config)
+            encode_ultimate(input_path, tmp_path, info, effective_cfg)
 
-        if config.verify_vmaf:
-            console.print(f"[dim]  正在计算 VMAF 画质得分: {input_path.name}...[/dim]")
+        # Step 7: Verification & atomic commit
+        if effective_cfg.verify_vmaf:
+            console.print(f"[dim]  ⑦ 正在计算 VMAF 画质得分: {input_path.name}...[/dim]")
 
-        vr = verify_output(info, tmp_path, run_vmaf=config.verify_vmaf)
+        vr = verify_output(info, tmp_path, run_vmaf=effective_cfg.verify_vmaf)
         elapsed = time.perf_counter() - t0
 
         if not vr.valid or vr.output_info is None:
@@ -163,7 +255,7 @@ def compress_single(
 
         _preserve_timestamps(input_path, tmp_path)
 
-        if config.replace_original:
+        if effective_cfg.replace_original:
             shutil.move(str(tmp_path), str(output_path))
             if output_path.resolve() != input_path.resolve() and input_path.exists():
                 input_path.unlink()
@@ -263,6 +355,7 @@ def compress_batch(
     console: Console,
     recursive: bool = True,
     dry_run: bool = False,
+    user_overrides: set[str] | None = None,
 ) -> list[TaskResult]:
     """Discover and process a single video or directory of videos."""
     videos = discover_videos(target, recursive=recursive)
@@ -271,18 +364,25 @@ def compress_batch(
         return []
 
     root_dir = target if target.is_dir() else None
+    tier_info = f" | 档位: [bold]{config.quality_tier.value}[/bold]" if config.mode == CompressionMode.AUTO else ""
     console.print(
         f"共发现 [bold]{len(videos)}[/bold] 个视频 | "
-        f"模式: [bold cyan]{config.mode.value}[/bold cyan] | "
-        f"容器: [bold].{config.container.value}[/bold] | "
-        f"片源: [bold]{config.content_type.value}[/bold]"
+        f"模式: [bold cyan]{config.mode.value}[/bold cyan]{tier_info} | "
+        f"容器: [bold].{config.container.value}[/bold]"
     )
 
     results: list[TaskResult] = []
     for idx, video_path in enumerate(videos, start=1):
         out_path = resolve_output_path(video_path, root_dir, config)
         console.print(f"\n[dim][{idx}/{len(videos)}][/dim] {video_path.name}")
-        res = compress_single(video_path, out_path, config, console, dry_run=dry_run)
+        res = compress_single(
+            video_path,
+            out_path,
+            config,
+            console,
+            dry_run=dry_run,
+            user_overrides=user_overrides,
+        )
         results.append(res)
 
     console.print()

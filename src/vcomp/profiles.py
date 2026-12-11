@@ -1,4 +1,4 @@
-"""Encoding parameter builders for practical (FFmpeg) and ultimate (Av1an) modes."""
+"""Encoding parameter builders for auto, practical (FFmpeg), and ultimate (Av1an) modes."""
 
 from __future__ import annotations
 
@@ -14,19 +14,26 @@ def compute_keyint_frames(fps: float) -> int:
 
 
 def build_svtav1_params(config: VcompConfig, fps: float = 24.0) -> dict[str, str]:
-    """Build SVT-AV1 encoder parameters tailored to content_type."""
+    """Build SVT-AV1 encoder parameters honoring Layer 1-4 settings."""
     keyint = str(compute_keyint_frames(fps))
     params: dict[str, str] = {
         "tune": "0",  # VQ (psychovisual quality)
         "keyint": keyint,
+        "scm": str(config.scm),
+        "aq-mode": "2",
         "enable-overlays": "1",
         "scd": "1",
     }
 
+    if config.enable_variance_boost:
+        params["enable-variance-boost"] = "1"
+
     if config.content_type == ContentType.LIVE:
         if config.film_grain > 0:
             params["film-grain"] = str(config.film_grain)
-            params["film-grain-denoise"] = "0"
+            params["film-grain-denoise"] = str(config.film_grain_denoise)
+        else:
+            params["film-grain"] = "0"
     elif config.content_type == ContentType.ANIME:
         params["film-grain"] = "0"
     elif config.content_type == ContentType.SCREEN:
@@ -51,16 +58,39 @@ def format_av1an_svtav1_params(config: VcompConfig, fps: float = 24.0) -> str:
 
 
 def build_video_filter_args(config: VcompConfig) -> list[str]:
-    """Build optional video filter arguments (e.g., VFR deduplication for screen recordings)."""
+    """Build optional video filter arguments (auto-crop and/or screen VFR deduplication)."""
+    filters: list[str] = []
+    if config.crop_filter:
+        filters.append(f"crop={config.crop_filter}")
     if config.content_type == ContentType.SCREEN and config.screen_vfr:
-        return ["-vf", "mpdecimate", "-fps_mode", "vfr"]
-    return []
+        filters.append("mpdecimate")
+
+    args: list[str] = []
+    if filters:
+        args.extend(["-vf", ",".join(filters)])
+    if config.content_type == ContentType.SCREEN and config.screen_vfr:
+        args.extend(["-fps_mode", "vfr"])
+    return args
 
 
 def build_audio_args(info: VideoInfo, config: VcompConfig) -> list[str]:
     """Build FFmpeg audio encoding arguments, copying Opus if already compact."""
     if not info.has_audio:
         return ["-an"]
+
+    if config.audio_mono_voip:
+        return [
+            "-c:a",
+            "libopus",
+            "-ac",
+            "1",
+            "-application",
+            "voip",
+            "-b:a",
+            f"{config.audio_bitrate_kbps}k",
+            "-frame_duration",
+            "60",
+        ]
 
     if (
         info.audio_codec == "opus"

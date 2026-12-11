@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Annotated, Optional
+from typing import Annotated, Literal, Optional
 
 import questionary
 import typer
@@ -18,6 +18,7 @@ from vcomp.config import (
     CompressionMode,
     ContainerFormat,
     ContentType,
+    QualityTier,
     VcompConfig,
     get_default_config_path,
     load_config,
@@ -27,7 +28,7 @@ from vcomp.runner import compress_batch
 
 app = typer.Typer(
     name="vcomp",
-    help="画质几乎无损的 AV1 视频压缩工具（支持日常最实用 FFmpeg 与极致天花板 Av1an 双模式）",
+    help="自适应 AV1 视频压缩工具（支持智能自适应 auto / 日常实用 practical / 极致分镜 ultimate）",
     no_args_is_help=True,
     add_completion=False,
 )
@@ -35,16 +36,20 @@ console = Console()
 
 
 def _run_interactive_wizard(base: VcompConfig) -> tuple[VcompConfig, bool]:
-    """Prompt the user interactively for mode, container, content type, and options."""
+    """Prompt the user interactively for mode, quality tier, container, and options."""
     mode_val = questionary.select(
         "请选择压缩模式:",
         choices=[
             questionary.Choice(
-                "日常最实用 — FFmpeg SVT-AV1 10-bit (速度快，视觉透明)",
+                "智能自适应 (推荐) — 自动体检 + 四层锁参数 + 抽样闭环搜最佳 CRF",
+                value=CompressionMode.AUTO,
+            ),
+            questionary.Choice(
+                "日常最实用 — 手动指定 FFmpeg SVT-AV1 10-bit CRF",
                 value=CompressionMode.PRACTICAL,
             ),
             questionary.Choice(
-                "极致天花板 — Av1an 分镜目标质量 VMAF (再省 15%-30%，耗时 3-5x)",
+                "极致天花板 — Av1an 分镜目标质量 VMAF (耗时 3-5x)",
                 value=CompressionMode.ULTIMATE,
             ),
         ],
@@ -52,6 +57,21 @@ def _run_interactive_wizard(base: VcompConfig) -> tuple[VcompConfig, bool]:
     ).ask()
     if mode_val is None:
         raise typer.Abort()
+
+    quality_tier = base.quality_tier
+    if mode_val == CompressionMode.AUTO:
+        quality_tier = questionary.select(
+            "请选择画质/空间取舍档位:",
+            choices=[
+                questionary.Choice("均衡无损感 (推荐) — VMAF ~94 / XPSNR ~39.5 dB", value=QualityTier.BALANCED),
+                questionary.Choice("收藏透明档 — VMAF ~95 / XPSNR ~41.0 dB", value=QualityTier.ARCHIVAL),
+                questionary.Choice("省空间档 — VMAF ~92 / XPSNR ~37.5 dB", value=QualityTier.COMPACT),
+                questionary.Choice("极限瘦身档 — VMAF ~89 / XPSNR ~35.5 dB", value=QualityTier.EXTREME),
+            ],
+            default=base.quality_tier,
+        ).ask()
+        if quality_tier is None:
+            raise typer.Abort()
 
     container_val = questionary.select(
         "请选择输出容器格式:",
@@ -64,39 +84,42 @@ def _run_interactive_wizard(base: VcompConfig) -> tuple[VcompConfig, bool]:
     if container_val is None:
         raise typer.Abort()
 
-    content_val = questionary.select(
-        "请选择片源类型:",
-        choices=[
-            questionary.Choice("实拍 / 影视 / 短视频 (开启轻度颗粒保护防蜡像感)", value=ContentType.LIVE),
-            questionary.Choice("动漫 / 2D 动画 (关闭颗粒合成，保护平滑渐变)", value=ContentType.ANIME),
-            questionary.Choice("录屏 / 网课 / PPT (启用屏幕内容模式)", value=ContentType.SCREEN),
-        ],
-        default=base.content_type,
-    ).ask()
-    if content_val is None:
-        raise typer.Abort()
-
+    content_val = base.content_type
     crf = base.crf
     target_vmaf = base.target_vmaf
-    if mode_val == CompressionMode.PRACTICAL:
-        crf_str = questionary.text(
-            "SVT-AV1 CRF 值 (推荐 20-24，越小画质越高):",
-            default=str(base.crf),
+
+    if mode_val != CompressionMode.AUTO:
+        content_val = questionary.select(
+            "请选择片源类型:",
+            choices=[
+                questionary.Choice("实拍 / 影视 / 短视频", value=ContentType.LIVE),
+                questionary.Choice("动漫 / 2D 动画 (关闭颗粒合成)", value=ContentType.ANIME),
+                questionary.Choice("录屏 / 网课 / PPT (启用屏幕模式)", value=ContentType.SCREEN),
+            ],
+            default=base.content_type,
         ).ask()
-        if crf_str is None:
+        if content_val is None:
             raise typer.Abort()
-        crf = int(crf_str.strip())
-    else:
-        vmaf_str = questionary.text(
-            "Av1an 分镜目标 VMAF (推荐 93-96，95 为视觉透明):",
-            default=str(base.target_vmaf),
-        ).ask()
-        if vmaf_str is None:
-            raise typer.Abort()
-        target_vmaf = float(vmaf_str.strip())
+
+        if mode_val == CompressionMode.PRACTICAL:
+            crf_str = questionary.text(
+                "SVT-AV1 CRF 值 (推荐 26-36，越小画质越高):",
+                default=str(base.crf),
+            ).ask()
+            if crf_str is None:
+                raise typer.Abort()
+            crf = int(crf_str.strip())
+        else:
+            vmaf_str = questionary.text(
+                "Av1an 分镜目标 VMAF (推荐 93-96，95 为视觉透明):",
+                default=str(base.target_vmaf),
+            ).ask()
+            if vmaf_str is None:
+                raise typer.Abort()
+            target_vmaf = float(vmaf_str.strip())
 
     verify_vmaf = questionary.confirm(
-        "压制完成后计算 VMAF 画质得分进行验收？",
+        "压制完成后计算全片 VMAF 画质得分进行验收？",
         default=base.verify_vmaf,
     ).ask()
     if verify_vmaf is None:
@@ -112,6 +135,7 @@ def _run_interactive_wizard(base: VcompConfig) -> tuple[VcompConfig, bool]:
     updated = base.model_copy(
         update={
             "mode": mode_val,
+            "quality_tier": quality_tier,
             "container": container_val,
             "content_type": content_val,
             "crf": crf,
@@ -127,7 +151,15 @@ def compress(
     target: Annotated[Path, typer.Argument(help="待压缩的视频文件或目录路径", exists=True)],
     mode: Annotated[
         Optional[CompressionMode],
-        typer.Option("--mode", "-m", help="压缩模式: practical (日常最实用) | ultimate (极致天花板)"),
+        typer.Option("--mode", "-m", help="压缩模式: auto (智能自适应) | practical | ultimate"),
+    ] = None,
+    quality: Annotated[
+        Optional[QualityTier],
+        typer.Option("--quality", "-q", help="auto 模式画质档位: archival | balanced | compact | extreme"),
+    ] = None,
+    metric: Annotated[
+        Optional[Literal["xpsnr", "vmaf"]],
+        typer.Option("--metric", help="auto 抽样搜 CRF 指标: xpsnr (快) | vmaf"),
     ] = None,
     container: Annotated[
         Optional[ContainerFormat],
@@ -135,11 +167,11 @@ def compress(
     ] = None,
     content_type: Annotated[
         Optional[ContentType],
-        typer.Option("--content", help="片源类型: live | anime | screen"),
+        typer.Option("--content", help="手动覆盖片源类型: live | anime | screen"),
     ] = None,
     crf: Annotated[
         Optional[int],
-        typer.Option("--crf", min=10, max=50, help="practical 模式 CRF 值 (默认 22)"),
+        typer.Option("--crf", min=10, max=55, help="手动锁定 SVT-AV1 CRF 值"),
     ] = None,
     preset: Annotated[
         Optional[int],
@@ -155,7 +187,11 @@ def compress(
     ] = None,
     audio_bitrate: Annotated[
         Optional[int],
-        typer.Option("--audio-bitrate", min=32, max=320, help="Opus 音频码率 kbps (默认 128)"),
+        typer.Option("--audio-bitrate", min=24, max=320, help="手动覆盖 Opus 音频码率 kbps"),
+    ] = None,
+    auto_crop: Annotated[
+        Optional[bool],
+        typer.Option("--auto-crop/--no-auto-crop", help="auto 模式是否自动裁切检测到的黑边"),
     ] = None,
     output_dir: Annotated[
         Optional[Path],
@@ -167,7 +203,7 @@ def compress(
     ] = None,
     verify: Annotated[
         Optional[bool],
-        typer.Option("--verify", help="压制后计算 VMAF 画质得分"),
+        typer.Option("--verify", help="压制后计算全片 VMAF 画质得分"),
     ] = None,
     force: Annotated[
         Optional[bool],
@@ -179,34 +215,45 @@ def compress(
     ] = True,
     dry_run: Annotated[
         bool,
-        typer.Option("--dry-run", help="仅扫描预览，不实际执行压缩"),
+        typer.Option("--dry-run", help="仅运行体检与参数规划预览，不实际压制"),
     ] = False,
     yes: Annotated[
         bool,
         typer.Option("--yes", "-y", help="跳过交互式菜单，直接使用配置文件和命令行参数"),
     ] = False,
 ) -> None:
-    """压缩单个视频文件或整个目录。未指定 --mode 且在终端运行时会弹出交互式选择。"""
+    """压缩单个视频文件或整个目录。支持 7 步智能自适应 (--mode auto)。"""
     cfg = load_config()
 
-    # Apply explicit CLI overrides
     overrides: dict[str, object] = {}
+    explicit_keys: set[str] = set()
+
     if mode is not None:
         overrides["mode"] = mode
+    if quality is not None:
+        overrides["quality_tier"] = quality
+    if metric is not None:
+        overrides["search_metric"] = metric
     if container is not None:
         overrides["container"] = container
     if content_type is not None:
         overrides["content_type"] = content_type
+        explicit_keys.add("content_type")
     if crf is not None:
         overrides["crf"] = crf
+        explicit_keys.add("crf")
     if preset is not None:
         overrides["preset"] = preset
+        explicit_keys.add("preset")
     if target_vmaf is not None:
         overrides["target_vmaf"] = target_vmaf
     if workers is not None:
         overrides["av1an_workers"] = workers
     if audio_bitrate is not None:
         overrides["audio_bitrate_kbps"] = audio_bitrate
+        explicit_keys.add("audio_bitrate_kbps")
+    if auto_crop is not None:
+        overrides["auto_crop"] = auto_crop
     if output_dir is not None:
         overrides["output_dir"] = str(output_dir)
     if replace is not None:
@@ -218,7 +265,6 @@ def compress(
 
     cfg = cfg.model_copy(update=overrides)
 
-    # Launch interactive wizard if user didn't pass --mode or -y and is in a TTY
     if mode is None and not yes and sys.stdin.isatty():
         cfg, should_save = _run_interactive_wizard(cfg)
         if should_save:
@@ -231,6 +277,7 @@ def compress(
         console=console,
         recursive=recursive,
         dry_run=dry_run,
+        user_overrides=explicit_keys,
     )
     if any(r.status == "failed" for r in results):
         raise typer.Exit(code=1)
@@ -245,12 +292,11 @@ def config(
     cfg = load_config()
     cfg_path = get_default_config_path()
 
-    if edit or not show:
-        if edit:
-            updated, _ = _run_interactive_wizard(cfg)
-            saved = save_config(updated)
-            console.print(f"[green]配置已保存至 {saved}[/green]")
-            return
+    if edit:
+        updated, _ = _run_interactive_wizard(cfg)
+        saved = save_config(updated)
+        console.print(f"[green]配置已保存至 {saved}[/green]")
+        return
 
     table = Table(title=f"当前配置 ({cfg_path})")
     table.add_column("配置项", style="cyan")
@@ -269,15 +315,17 @@ def _check_ffmpeg_feature(flag: str, keyword: str) -> bool:
 
 @app.command()
 def doctor() -> None:
-    """一键自检本机编码器与画质验证环境。"""
+    """一键自检本机编码器、体检滤镜与画质验证环境。"""
     checks = [
-        ("ffmpeg", shutil.which("ffmpeg") is not None, "日常模式与 VMAF 必需"),
+        ("ffmpeg", shutil.which("ffmpeg") is not None, "核心转码与体检必需"),
         ("ffprobe", shutil.which("ffprobe") is not None, "视频探测必需"),
-        ("libsvtav1 (FFmpeg)", _check_ffmpeg_feature("-encoders", "libsvtav1"), "日常最实用模式必需"),
+        ("libsvtav1 (FFmpeg)", _check_ffmpeg_feature("-encoders", "libsvtav1"), "auto / practical 模式必需"),
         ("libopus (FFmpeg)", _check_ffmpeg_feature("-encoders", "libopus"), "透明音频压缩必需"),
+        ("xpsnr (FFmpeg)", _check_ffmpeg_feature("-filters", "xpsnr"), "auto 范式 B 快速搜 CRF 必需"),
+        ("signalstats / scdet / cropdetect", _check_ffmpeg_feature("-filters", "signalstats"), "auto 第 ② 步轻量体检必需"),
         ("libvmaf (FFmpeg)", _check_ffmpeg_feature("-filters", "libvmaf"), "VMAF 画质验证必需"),
-        ("SvtAv1EncApp", shutil.which("SvtAv1EncApp") is not None, "极致天花板模式必需"),
-        ("av1an", shutil.which("av1an") is not None, "极致天花板模式必需 (brew install av1an)"),
+        ("SvtAv1EncApp", shutil.which("SvtAv1EncApp") is not None, "ultimate 模式必需"),
+        ("av1an", shutil.which("av1an") is not None, "ultimate 分镜模式必需"),
     ]
 
     table = Table(title=f"vcomp v{__version__} 环境自检")
@@ -294,7 +342,7 @@ def doctor() -> None:
 
     console.print(table)
     if all_ok:
-        console.print("[bold green]全部组件就绪！日常最实用与极致天花板两种模式均可直接运行。[/bold green]")
+        console.print("[bold green]全部组件就绪！auto / practical / ultimate 三种模式均可直接运行。[/bold green]")
     else:
         console.print("[yellow]存在缺失组件，请根据提示补装后再使用对应模式。[/yellow]")
         raise typer.Exit(code=1)

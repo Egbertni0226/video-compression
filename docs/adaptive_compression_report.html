@@ -1,0 +1,928 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>内容自适应视频压缩（CAE）深度调研与本地落地报告（2026）</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --bg-soft: #11182c;
+      --card: #151e35;
+      --card-hover: #1b2745;
+      --border: #263559;
+      --text: #e6edf7;
+      --muted: #98a9c7;
+      --accent: #38bdf8;
+      --accent-2: #818cf8;
+      --green: #34d399;
+      --amber: #fbbf24;
+      --rose: #fb7185;
+      --shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+      --radius: 14px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: radial-gradient(circle at 15% 0%, #162347 0%, var(--bg) 48%);
+      color: var(--text);
+      line-height: 1.72;
+      font-size: 15px;
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    /* Top Nav */
+    .topnav {
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      background: rgba(11, 16, 32, 0.86);
+      backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topnav-inner {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      font-weight: 700;
+      font-size: 15px;
+      letter-spacing: 0.3px;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      box-shadow: 0 0 10px var(--accent);
+    }
+    .nav-links {
+      display: flex;
+      gap: 18px;
+      flex-wrap: wrap;
+      font-size: 13px;
+    }
+    .nav-links a { color: var(--muted); transition: color 0.15s; }
+    .nav-links a:hover { color: #fff; text-decoration: none; }
+
+    /* Main container */
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 36px 24px 80px;
+    }
+
+    /* Hero */
+    .hero {
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.12), rgba(129, 140, 248, 0.1));
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      border-radius: 20px;
+      padding: 36px 36px 32px;
+      margin-bottom: 32px;
+      box-shadow: var(--shadow);
+    }
+    .badge {
+      display: inline-block;
+      padding: 4px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: rgba(56, 189, 248, 0.18);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      margin-bottom: 14px;
+    }
+    .hero h1 {
+      font-size: 30px;
+      line-height: 1.28;
+      margin-bottom: 14px;
+      color: #fff;
+    }
+    .hero-verdict {
+      background: rgba(11, 16, 32, 0.65);
+      border-left: 4px solid var(--green);
+      border-radius: 10px;
+      padding: 16px 20px;
+      margin: 18px 0 24px;
+      color: #dbe7fb;
+    }
+    .hero-verdict strong { color: var(--green); }
+
+    /* KPI Row */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 14px;
+    }
+    @media (max-width: 860px) { .kpi-grid { grid-template-columns: repeat(2, 1fr); } }
+    @media (max-width: 520px) { .kpi-grid { grid-template-columns: 1fr; } }
+    .kpi {
+      background: rgba(17, 24, 44, 0.85);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+    }
+    .kpi-label { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .kpi-val { font-size: 22px; font-weight: 700; color: #fff; }
+    .kpi-sub { font-size: 12px; color: var(--accent); margin-top: 4px; }
+
+    /* Sections */
+    section { margin-top: 44px; }
+    .sec-head {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 18px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    .sec-num {
+      width: 32px;
+      height: 32px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      color: #0b1020;
+      font-weight: 800;
+      font-size: 15px;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .sec-head h2 { font-size: 22px; color: #fff; }
+
+    /* Cards & Grids */
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+    @media (max-width: 900px) {
+      .grid-2, .grid-3 { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px;
+      box-shadow: var(--shadow);
+    }
+    .card h3 { font-size: 16px; color: #fff; margin-bottom: 10px; display: flex; align-items: center; gap: 8px; }
+    .card p { color: #cbd7ee; margin-bottom: 10px; }
+    .card ul { padding-left: 18px; color: #cbd7ee; }
+    .card li { margin-bottom: 6px; }
+
+    /* Charts */
+    .chart-box {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px;
+      margin-bottom: 20px;
+      box-shadow: var(--shadow);
+    }
+    .chart-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: #fff;
+      margin-bottom: 4px;
+    }
+    .chart-desc {
+      font-size: 13px;
+      color: var(--muted);
+      margin-bottom: 16px;
+    }
+    svg.diagram { width: 100%; height: auto; display: block; }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      margin-bottom: 20px;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+    th, td {
+      padding: 12px 14px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      background: rgba(17, 24, 44, 0.9);
+      color: #fff;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background: rgba(56, 189, 248, 0.04); }
+
+    /* Pills & Tags */
+    .pill {
+      display: inline-block;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .pill-green { background: rgba(52, 211, 153, 0.16); color: var(--green); border: 1px solid rgba(52, 211, 153, 0.35); }
+    .pill-blue { background: rgba(56, 189, 248, 0.16); color: var(--accent); border: 1px solid rgba(56, 189, 248, 0.35); }
+    .pill-amber { background: rgba(251, 191, 36, 0.16); color: var(--amber); border: 1px solid rgba(251, 191, 36, 0.35); }
+    .pill-rose { background: rgba(251, 113, 133, 0.16); color: var(--rose); border: 1px solid rgba(251, 113, 133, 0.35); }
+
+    /* Callouts */
+    .callout {
+      border-radius: 12px;
+      padding: 16px 20px;
+      margin: 16px 0;
+      border: 1px solid;
+    }
+    .callout-info { background: rgba(56, 189, 248, 0.08); border-color: rgba(56, 189, 248, 0.3); }
+    .callout-warn { background: rgba(251, 191, 36, 0.08); border-color: rgba(251, 191, 36, 0.3); }
+    .callout-danger { background: rgba(251, 113, 133, 0.08); border-color: rgba(251, 113, 133, 0.3); }
+    .callout strong { color: #fff; }
+
+    /* Code */
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12.5px;
+      background: rgba(11, 16, 32, 0.85);
+      border: 1px solid var(--border);
+      padding: 1px 6px;
+      border-radius: 6px;
+      color: #7dd3fc;
+    }
+    pre {
+      background: #0a0f1d;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      overflow-x: auto;
+      font-size: 12.5px;
+      line-height: 1.6;
+      color: #cbd7ee;
+      margin: 12px 0;
+    }
+    pre code { border: none; background: transparent; padding: 0; color: inherit; }
+
+    /* Interactive Tabs */
+    .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+    .tab-btn {
+      background: var(--bg-soft);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 8px 16px;
+      border-radius: 10px;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 600;
+      transition: all 0.15s;
+    }
+    .tab-btn.active {
+      background: rgba(56, 189, 248, 0.18);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+
+    footer {
+      margin-top: 56px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 12.5px;
+    }
+  </style>
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="topnav-inner">
+    <div class="brand"><span class="brand-dot"></span>内容自适应视频压缩（CAE）深度调研报告</div>
+    <div class="nav-links">
+      <a href="#sec1">1. 案例溯源与可行性</a>
+      <a href="#sec2">2. 工业界方案</a>
+      <a href="#sec3">3. 开源本地工具</a>
+      <a href="#sec4">4. 决策算法与流程图</a>
+      <a href="#sec5">5. 软硬件要求与避坑</a>
+      <a href="#sec6">6. vcomp 升级路线</a>
+      <a href="#sec7">7. 参考文献</a>
+    </div>
+  </div>
+</nav>
+
+<div class="container">
+
+  <!-- HERO -->
+  <header class="hero">
+    <span class="badge">Deep Research Report · 2026 · Apple Silicon / Local CAE</span>
+    <h1>系统根据视频特征自动决策压缩策略：<br />成熟方案深度调研与本地落地架构</h1>
+    <div class="hero-verdict">
+      <strong>核心结论（Top-Line Summary）：</strong>
+      让系统“看视频下菜碟”动态决定最佳压缩参数<strong>完全可以实现</strong>，且工业界（Netflix DO、AWS QVBR、Bitmovin、B站/阿里/字节 CAE）与开源单机界（<code>ab-av1</code>、<code>VCA</code>、<code>Av1an</code>、FFmpeg 原生分析滤镜）均已有高度成熟的落地方案。结合你本机 <strong>Apple M1（8 核 / 8 GB 统一内存）+ FFmpeg 9.1 + SVT-AV1 4.3 + Av1an 0.6.0</strong> 的真实条件，最优路径是构建<strong>“轻量特征快速分诊 → XPSNR/VMAF 闭环抽样搜 CRF → 长片按需分镜”</strong>的三级混合自适应引擎。
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="kpi-label">工业界 CAE 平均省流</div>
+        <div class="kpi-val">30% – 55%</div>
+        <div class="kpi-sub">同等 VMAF 下较固定阶梯</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">本机实测优化空间</div>
+        <div class="kpi-val">176.5 → 28 MB</div>
+        <div class="kpi-sub">qingchun 仍保持 VMAF 92.1</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">本机分析组件就绪度</div>
+        <div class="kpi-val">100% 原生内置</div>
+        <div class="kpi-sub">xpsnr / libvmaf / signalstats / scdet</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">8 GB M1 黄金策略</div>
+        <div class="kpi-val">抽样搜 CRF</div>
+        <div class="kpi-sub">ab-av1 + XPSNR（低内存、快 3–5×）</div>
+      </div>
+    </div>
+  </header>
+
+  <!-- SECTION 1 -->
+  <section id="sec1">
+    <div class="sec-head">
+      <div class="sec-num">1</div>
+      <h2>为什么必须“因片制宜”？—— 真实样本复盘与本地可行性结论</h2>
+    </div>
+
+    <p style="color:#cbd7ee; margin-bottom:18px;">
+      你提供的对比案例非常精准地揭示了一个事实：<strong>同一套“固定 CRF 22”参数无法通吃所有视频</strong>。在 <code>TG_download</code> 目录的 61 个样本中，95% 是剪映硬编的 <code>Hw=1 / 10 Mbps</code> 码率严重过剩文件，而 B 站 XCoder 的 <code>美甲 li.mp4</code> 却做到 <strong>1.32 MB/分钟</strong>（低 44 倍），背后是<strong>源片冗余（10–20×）× 编码代差（2.5–4×）× 画面低动态 YDIF=0.63（3–6×）× 音频降维（7×）</strong>的叠加效应。
+    </p>
+
+    <div class="grid-2">
+      <!-- Chart 1: Unit Size Comparison -->
+      <div class="chart-box">
+        <div class="chart-title">图 1：同目录典型样本单位时长体积对比（MB / 分钟）</div>
+        <div class="chart-desc">同样“肉眼清晰”，静态特写 AV1 与剪映硬编 H.264 差距高达 44 倍</div>
+        <svg class="diagram" viewBox="0 0 540 245" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="gRose" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#f43f5e"/><stop offset="100%" stop-color="#fb7185"/></linearGradient>
+            <linearGradient id="gAmber" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#d97706"/><stop offset="100%" stop-color="#fbbf24"/></linearGradient>
+            <linearGradient id="gBlue" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#0284c7"/><stop offset="100%" stop-color="#38bdf8"/></linearGradient>
+            <linearGradient id="gGreen" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#059669"/><stop offset="100%" stop-color="#34d399"/></linearGradient>
+          </defs>
+          <!-- Grid lines -->
+          <line x1="150" y1="20" x2="150" y2="215" stroke="#263559" stroke-width="1"/>
+          <line x1="270" y1="20" x2="270" y2="215" stroke="#263559" stroke-dasharray="3,3" stroke-width="1"/>
+          <line x1="390" y1="20" x2="390" y2="215" stroke="#263559" stroke-dasharray="3,3" stroke-width="1"/>
+          <line x1="510" y1="20" x2="510" y2="215" stroke="#263559" stroke-dasharray="3,3" stroke-width="1"/>
+
+          <!-- Row 1 -->
+          <text x="142" y="42" text-anchor="end" fill="#e6edf7" font-size="12">qingchun 原片 (H.264)</text>
+          <rect x="150" y="28" width="353" height="20" rx="5" fill="url(#gRose)"/>
+          <text x="508" y="42" text-anchor="end" fill="#fff" font-size="11.5" font-weight="700">58.8 MB/min</text>
+
+          <!-- Row 2 -->
+          <text x="142" y="78" text-anchor="end" fill="#e6edf7" font-size="12">8月23日 剪映 (Hw=1)</text>
+          <rect x="150" y="64" width="348" height="20" rx="5" fill="url(#gRose)" opacity="0.88"/>
+          <text x="492" y="78" text-anchor="end" fill="#fff" font-size="11.5" font-weight="700">58.1 MB/min</text>
+
+          <!-- Row 3 -->
+          <text x="142" y="114" text-anchor="end" fill="#e6edf7" font-size="12">qingchun CRF22 (过保)</text>
+          <rect x="150" y="100" width="176" height="20" rx="5" fill="url(#gAmber)"/>
+          <text x="334" y="114" fill="#fbbf24" font-size="11.5" font-weight="700">29.4 MB/min (VMAF 95.7)</text>
+
+          <!-- Row 4 -->
+          <text x="142" y="150" text-anchor="end" fill="#e6edf7" font-size="12">qingchun CRF32+FGS</text>
+          <rect x="150" y="136" width="74" height="20" rx="5" fill="url(#gBlue)"/>
+          <text x="232" y="150" fill="#38bdf8" font-size="11.5" font-weight="700">12.4 MB/min (VMAF 93.2)</text>
+
+          <!-- Row 5 -->
+          <text x="142" y="186" text-anchor="end" fill="#e6edf7" font-size="12">qingchun CRF40+FGS</text>
+          <rect x="150" y="172" width="44" height="20" rx="5" fill="url(#gBlue)" opacity="0.8"/>
+          <text x="202" y="186" fill="#7dd3fc" font-size="11.5" font-weight="700">7.3 MB/min (VMAF 91.0)</text>
+
+          <!-- Row 6 -->
+          <text x="142" y="216" text-anchor="end" fill="#34d399" font-size="12" font-weight="700">美甲 li (B站 AV1)</text>
+          <rect x="150" y="202" width="9" height="20" rx="4" fill="url(#gGreen)"/>
+          <text x="167" y="216" fill="#34d399" font-size="11.5" font-weight="700">1.32 MB/min (YDIF 0.63 · 544p · 28k HE-AAC)</text>
+
+          <!-- X axis labels -->
+          <text x="150" y="238" text-anchor="middle" fill="#98a9c7" font-size="10.5">0</text>
+          <text x="270" y="238" text-anchor="middle" fill="#98a9c7" font-size="10.5">20 MB</text>
+          <text x="390" y="238" text-anchor="middle" fill="#98a9c7" font-size="10.5">40 MB</text>
+          <text x="510" y="238" text-anchor="middle" fill="#98a9c7" font-size="10.5">60 MB</text>
+        </svg>
+      </div>
+
+      <!-- Chart 2: Real Measured Pareto Curve -->
+      <div class="chart-box">
+        <div class="chart-title">图 2：qingchun (3).mp4 实测体积-画质帕累托曲线</div>
+        <div class="chart-desc">全片 3 分钟实测：VMAF 仅降 2.5 分（远小于 1 个 JND），体积暴降 58%</div>
+        <svg class="diagram" viewBox="0 0 540 245" xmlns="http://www.w3.org/2000/svg">
+          <!-- Axes -->
+          <line x1="60" y1="20" x2="60" y2="205" stroke="#475569" stroke-width="1.5"/>
+          <line x1="60" y1="205" x2="515" y2="205" stroke="#475569" stroke-width="1.5"/>
+          <!-- Sweet spot zone (VMAF 93-95) -->
+          <rect x="61" y="45" width="454" height="58" fill="rgba(52, 211, 153, 0.09)"/>
+          <text x="508" y="60" text-anchor="end" fill="#34d399" font-size="10.5">视觉透明甜点区 (VMAF 93–95)</text>
+
+          <!-- Horizontal grid (VMAF 90, 92, 94, 96) -->
+          <line x1="60" y1="190" x2="515" y2="190" stroke="#263559" stroke-dasharray="3,3"/>
+          <line x1="60" y1="132" x2="515" y2="132" stroke="#263559" stroke-dasharray="3,3"/>
+          <line x1="60" y1="74" x2="515" y2="74" stroke="#263559" stroke-dasharray="3,3"/>
+          <line x1="60" y1="26" x2="515" y2="26" stroke="#263559" stroke-dasharray="3,3"/>
+
+          <text x="52" y="194" text-anchor="end" fill="#98a9c7" font-size="10.5">90</text>
+          <text x="52" y="136" text-anchor="end" fill="#98a9c7" font-size="10.5">92</text>
+          <text x="52" y="78" text-anchor="end" fill="#98a9c7" font-size="10.5">94</text>
+          <text x="52" y="30" text-anchor="end" fill="#98a9c7" font-size="10.5">96</text>
+
+          <!-- X ticks: 0 to 100 MB (x = 60 + MB * 4.4) -->
+          <text x="148" y="222" text-anchor="middle" fill="#98a9c7" font-size="10.5">20 MB</text>
+          <text x="236" y="222" text-anchor="middle" fill="#98a9c7" font-size="10.5">40 MB</text>
+          <text x="324" y="222" text-anchor="middle" fill="#98a9c7" font-size="10.5">60 MB</text>
+          <text x="412" y="222" text-anchor="middle" fill="#98a9c7" font-size="10.5">80 MB</text>
+          <text x="500" y="222" text-anchor="middle" fill="#98a9c7" font-size="10.5">100 MB</text>
+
+          <!-- Curve path:
+            CRF40: 21.82 MB -> x=156, VMAF 90.96 -> y=162
+            CRF36: 28.07 MB -> x=184, VMAF 92.13 -> y=128
+            CRF32: 37.11 MB -> x=223, VMAF 93.21 -> y=97
+            CRF28: 57.24 MB -> x=312, VMAF 94.68 -> y=54
+            CRF22+fgs1: 73.61 MB -> x=384, VMAF 95.00 -> y=45
+            CRF22+fgs0: 88.05 MB -> x=447, VMAF 95.69 -> y=25
+          -->
+          <polyline fill="none" stroke="#38bdf8" stroke-width="2.8"
+            points="156,162 184,128 223,97 312,54 384,45 447,25"/>
+
+          <!-- Points -->
+          <circle cx="156" cy="162" r="5" fill="#7dd3fc"/>
+          <text x="148" y="178" text-anchor="middle" fill="#7dd3fc" font-size="10">CRF40 (21.8M)</text>
+
+          <circle cx="184" cy="128" r="5" fill="#38bdf8"/>
+          <text x="128" y="124" text-anchor="middle" fill="#38bdf8" font-size="10">CRF36 (28.1M)</text>
+
+          <circle cx="223" cy="97" r="6.5" fill="#34d399" stroke="#fff" stroke-width="1.5"/>
+          <text x="278" y="108" text-anchor="middle" fill="#34d399" font-size="10.5" font-weight="700">★ CRF32 (37.1M · 93.2)</text>
+
+          <circle cx="312" cy="54" r="5" fill="#38bdf8"/>
+          <text x="310" y="42" text-anchor="middle" fill="#cbd7ee" font-size="10">CRF28 (57.2M)</text>
+
+          <circle cx="384" cy="45" r="5" fill="#fbbf24"/>
+          <text x="394" y="64" text-anchor="middle" fill="#fbbf24" font-size="10">CRF22+降噪 (73.6M)</text>
+
+          <circle cx="447" cy="25" r="5" fill="#fb7185"/>
+          <text x="456" y="16" text-anchor="middle" fill="#fb7185" font-size="10">CRF22原版 (88.1M)</text>
+        </svg>
+      </div>
+    </div>
+
+    <div class="callout callout-info">
+      <strong>单机可行性直接结论：</strong>
+      无需云端 GPU 集群！本机实测为 <strong>Apple M1（8 核 / 8 GB 统一内存）</strong>，已安装 <code>ffmpeg 9.1</code>（原生内置 <code>xpsnr</code>、<code>libvmaf</code>、<code>signalstats</code>、<code>scdet</code>、<code>cropdetect</code>）、<code>SVT-AV1 4.3.0</code>、<code>av1an 0.6.0</code>，且 Homebrew 直接提供 <code>ab-av1 0.12.0</code>。在单机上完全可以实现<strong>“先体检、再定策、闭环控画质、自动防膨胀”</strong>的自适应压缩闭环。
+    </div>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section id="sec2">
+    <div class="sec-head">
+      <div class="sec-num">2</div>
+      <h2>工业界成熟自适应压缩方案全景（2020–2026）</h2>
+    </div>
+
+    <p style="color:#cbd7ee; margin-bottom:16px;">
+      全球主流流媒体与云转码平台早已淘汰“固定码率/固定 CRF”模式，全面转向 <strong>CAE（Content-Aware Encoding / 内容感知编码）</strong>。它们的核心共性是：<strong>先量化视频的空域纹理、时域运动、噪点颗粒与镜头切分，再动态决定分辨率、量化参数与编码工具</strong>。
+    </p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>平台 / 方案</th>
+            <th>核心自适应机制</th>
+            <th>提取的视频信号</th>
+            <th>动态调节的参数</th>
+            <th>公开省流效果</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Netflix Dynamic Optimizer (DO)</strong><br><span class="pill pill-green">行业标杆</span></td>
+            <td>按镜头切分（Per-Shot）跑多分辨率 × 多 QP 矩阵，算 VMAF/HVMAF 提取<strong>凸包（Convex Hull）</strong>，叠加 AV1 FGS 颗粒合成。</td>
+            <td>镜头边界、空时复杂度、胶片颗粒强度、每镜头 R-D 曲线</td>
+            <td>逐镜头分辨率、QP/CRF、FGS 颗粒建模开关与强度</td>
+            <td>较固定 4K 阶梯省 <strong>最高 50%</strong>；重颗粒片源 FGS 再省 <strong>30%+</strong></td>
+          </tr>
+          <tr>
+            <td><strong>AWS MediaConvert QVBR + Auto-ABR</strong><br><span class="pill pill-blue">云端标准</span></td>
+            <td>宏块/帧/场景级复杂度分析，锁定主观质量等级（1–10 或 ML 自动选），配合 <code>MaxBitrate</code> 封顶；自动裁剪冗余分辨率阶梯。</td>
+            <td>帧/宏块复杂度、源片有效清晰度（防无意义放大）</td>
+            <td>动态码率分配、封顶峰值、ABR 档位数量与分辨率</td>
+            <td>较 CBR/VBR 固定阶梯省 <strong>最高 50%+</strong></td>
+          </tr>
+          <tr>
+            <td><strong>Bitmovin Per-Title</strong><br><span class="pill pill-blue">高性价比</span></td>
+            <td>前置复杂度扫描 + CRF 探针近似拟合凸包，开放 <code>complexityFactor</code>（0.5–2.0）平衡分辨率与码率。</td>
+            <td>空时纹理（VCA DCT 能量 <code>E/h/L</code>）、运动矢量、噪点</td>
+            <td>每档分辨率、CRF/目标码率、封顶码率</td>
+            <td>存储与 CDN 综合省 <strong>45% – 55%</strong></td>
+          </tr>
+          <tr>
+            <td><strong>Brightcove CAE</strong><br><span class="pill pill-blue">上下文感知</span></td>
+            <td>将“内容复杂度模型”与“播放上下文（终端/带宽）”结合，非均匀剔除无感知差异的冗余码率档。</td>
+            <td>空时复杂度、终端分辨率、区域带宽画像</td>
+            <td>动态档位表、非线性码率步进</td>
+            <td>存储与带宽综合省 <strong>20% – 50%</strong></td>
+          </tr>
+          <tr>
+            <td><strong>阿里窄带高清 2.0 / 腾讯极速高清 / 字节火山 CAE</strong><br><span class="pill pill-amber">国内大厂</span></td>
+            <td>语义 <strong>ROI 区域识别</strong>（人脸/主体优先保码率）、人眼视觉 HVS-RDO、AI 画质质检（如字节 <code>VQScore</code>）与自适应去噪/增强。</td>
+            <td>语义主体 ROI、模糊/块效应/噪点检测、场景类型</td>
+            <td>区域 QP 偏置、动态预设（CAPS）、前置滤波/超分、音频分档</td>
+            <td>同等主观观感省 <strong>30% – 60%</strong></td>
+          </tr>
+          <tr>
+            <td><strong>B 站 XCoder 智能转码</strong><br><span class="pill pill-green">实测对标</span></td>
+            <td>按 UGC 品类（动漫/游戏/实拍/特写）做 Per-Category / Per-Title 感知码控，配 AV1 深层金字塔与极低码率音频分档。</td>
+            <td>场景纹理、运动复杂度（类似 YDIF）、色彩分布</td>
+            <td>AV1 32 帧分层 QP、分辨率阶梯、HE-AAC/Opus 音频码率</td>
+            <td>低动态特写可压至 <strong>~150 kbps</strong>（如你实测的 5.79 MB 样片）</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Chart 3: Convex Hull SVG -->
+    <div class="chart-box">
+      <div class="chart-title">图 3：Netflix Convex Hull（凸包自适应）核心原理示意</div>
+      <div class="chart-desc">为何系统有时会主动建议“降到 720p/540p”？在低码率区间，低分辨率曲线位于高分辨率曲线之上——更清晰且不糊块</div>
+      <svg class="diagram" viewBox="0 0 760 230" xmlns="http://www.w3.org/2000/svg">
+        <!-- Axes -->
+        <line x1="70" y1="20" x2="70" y2="195" stroke="#475569" stroke-width="1.5"/>
+        <line x1="70" y1="195" x2="720" y2="195" stroke="#475569" stroke-width="1.5"/>
+        <text x="35" y="110" fill="#98a9c7" font-size="11.5" transform="rotate(-90 35 110)" text-anchor="middle">主观画质 (VMAF)</text>
+        <text x="395" y="220" fill="#98a9c7" font-size="11.5" text-anchor="middle">视频码率 (kbps / 体积预算) →</text>
+
+        <!-- 540p curve -->
+        <path d="M 90 150 Q 155 75, 290 68 T 680 62" fill="none" stroke="#34d399" stroke-width="2.5" stroke-dasharray="5,4"/>
+        <text x="155" y="64" fill="#34d399" font-size="11.5" font-weight="600">540p 曲线（极低码率称王）</text>
+
+        <!-- 720p curve -->
+        <path d="M 110 178 Q 220 68, 390 48 T 680 42" fill="none" stroke="#38bdf8" stroke-width="2.5" stroke-dasharray="5,4"/>
+        <text x="360" y="37" fill="#38bdf8" font-size="11.5" font-weight="600">720p 曲线（中码率甜点）</text>
+
+        <!-- 1080p curve -->
+        <path d="M 160 190 Q 320 75, 510 34 T 700 24" fill="none" stroke="#818cf8" stroke-width="2.5" stroke-dasharray="5,4"/>
+        <text x="615" y="20" fill="#818cf8" font-size="11.5" font-weight="600">1080p 曲线（高码率最优）</text>
+
+        <!-- Convex Hull Envelope -->
+        <path d="M 90 150 Q 145 84, 215 72 Q 315 54, 435 42 Q 555 29, 700 24" fill="none" stroke="#fbbf24" stroke-width="3.6"/>
+        <circle cx="215" cy="72" r="5.5" fill="#fbbf24"/>
+        <circle cx="435" cy="42" r="5.5" fill="#fbbf24"/>
+
+        <rect x="485" y="135" width="225" height="46" rx="8" fill="rgba(251, 191, 36, 0.1)" stroke="rgba(251, 191, 36, 0.4)"/>
+        <text x="500" y="155" fill="#fbbf24" font-size="12" font-weight="700">━━ 黄色实线 = 最优凸包轨迹</text>
+        <text x="500" y="172" fill="#cbd7ee" font-size="11">系统在交点自动切换最佳分辨率</text>
+      </svg>
+    </div>
+  </section>
+
+  <!-- SECTION 3 -->
+  <section id="sec3">
+    <div class="sec-head">
+      <div class="sec-num">3</div>
+      <h2>开源单机可落地的自适应工具生态（零云端依赖）</h2>
+    </div>
+
+    <p style="color:#cbd7ee; margin-bottom:16px;">
+      不需要云集群，开源社区在 2024–2026 年已经把工业界的 CAE 思想做成了可在单台 Mac 上直接运行的成熟工具：
+    </p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>工具</th>
+            <th>定位与粒度</th>
+            <th>核心算法 / 指标</th>
+            <th>macOS 安装与速度</th>
+            <th>最适合的场景</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong><code>ab-av1</code></strong><br><a href="https://github.com/alexheretic/ab-av1" target="_blank">GitHub</a></td>
+            <td>全片抽样 CRF 自动搜索 + 压制</td>
+            <td>均匀抽取 3–5 段短片 → <strong>插值二分搜索 CRF</strong> 锁死 <code>--min-vmaf</code> 或 <code>--min-xpsnr</code>，带 <code>--max-encoded-percent</code> 防膨胀上限</td>
+            <td><code>brew install ab-av1</code><br><span class="pill pill-green">极易安装 · 抽样耗时 ~1–3 分钟</span></td>
+            <td><strong>单机首选！</strong>长视频（≥5 分钟）或 8–16 GB 内存 Mac 的全自动目标画质压制</td>
+          </tr>
+          <tr>
+            <td><strong><code>VCA</code></strong><br><a href="https://github.com/cd-athena/VCA" target="_blank">GitHub (AAU/Bitmovin)</a></td>
+            <td>超高速前置复杂度分析器</td>
+            <td>多线程低通 <strong>DCT 能量模型</strong>，输出空域纹理 <code>E</code>、时域变化 <code>h</code>、亮度 <code>L</code>，供规则/轻量 ML 预测 CRF</td>
+            <td>C++ 编译 / <code>VCA-FFmpeg</code> 滤镜<br><span class="pill pill-green">数百 FPS（接近实时）</span></td>
+            <td>免试压秒级预测复杂度、构建本地规则/ML 分诊器</td>
+          </tr>
+          <tr>
+            <td><strong><code>Av1an</code></strong><br><a href="https://github.com/rust-av/Av1an" target="_blank">GitHub</a></td>
+            <td>分镜切分 + 逐镜头目标质量</td>
+            <td><code>av-scenechange</code> 切镜 → 每段镜头独立跑 <code>--probes</code> 试压，锁死 VMAF / SSIMULACRA2 / XPSNR</td>
+            <td><strong>本机已安装 0.6.0</strong><br><span class="pill pill-amber">耗时 2–4× · 内存随 worker 翻倍</span></td>
+            <td>镜头切换剧烈、动静交替明显的电影/长片极致压制（需 ≥16 GB 内存发挥多并发）</td>
+          </tr>
+          <tr>
+            <td><strong>FFmpeg 原生分析滤镜</strong><br><a href="https://ffmpeg.org/ffmpeg-filters.html" target="_blank">Docs</a></td>
+            <td>单遍解码综合体检 + 评测</td>
+            <td><code>signalstats</code>（YDIF 动态度）、<code>scdet</code>（切镜）、<code>cropdetect</code>（黑边）、<code>astats</code>/<code>silencedetect</code>、<code>xpsnr</code>、<code>libvmaf</code></td>
+            <td><strong>本机 9.1 已全部内置</strong><br><span class="pill pill-green">抽帧 <code>fps=2</code> 下仅需数秒</span></td>
+            <td>所有短片快速分诊、黑边检测、音频特征判断与低开销 XPSNR 闭环</td>
+          </tr>
+          <tr>
+            <td><strong><code>siti-tools</code></strong><br><a href="https://github.com/VQEG/siti-tools" target="_blank">VQEG GitHub</a></td>
+            <td>ITU-T P.910 标准 SI/TI 计算</td>
+            <td>Sobel 空域信息 SI + 帧差时域信息 TI，纯 Python/<code>pyav</code></td>
+            <td><code>uvx siti-tools</code><br><span class="pill pill-amber">速度中等（慢于 VCA）</span></td>
+            <td>科研对标与离线样本集特征标定</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 4 -->
+  <section id="sec4">
+    <div class="sec-head">
+      <div class="sec-num">4</div>
+      <h2>核心实现原理：三大自适应决策范式与完整流程图</h2>
+    </div>
+
+    <!-- Interactive Paradigm Tabs -->
+    <div class="card" style="margin-bottom:20px;">
+      <h3>三大技术范式横向对比（点击切换查看细节）</h3>
+      <div class="tabs">
+        <button class="tab-btn active" onclick="switchTab(event, 'pA')">范式 A：特征提取 + 规则/ML 预测</button>
+        <button class="tab-btn" onclick="switchTab(event, 'pB')">范式 B：抽样闭环二分搜 CRF（ab-av1）</button>
+        <button class="tab-btn" onclick="switchTab(event, 'pC')">范式 C：分镜级动态寻优（Av1an / Netflix DO）</button>
+      </div>
+
+      <div id="pA" class="tab-panel active">
+        <p><span class="pill pill-green">最快 · 秒级分析</span> 通过 <code>ffprobe</code> + 抽帧 <code>signalstats (YDIF)</code> / <code>VCA (E, h, L)</code> 快速刻画片源，交给规则引擎或轻量随机森林/XGBoost 直接给出 <code>(CRF, FGS, 降噪, 音频码率)</code>。</p>
+        <ul>
+          <li><strong>精度</strong>：学术界 MCBE 随机森林模型预测 VMAF 的平均绝对误差 <strong>MAE ≈ 2.42 分</strong>；面对罕见噪点或特殊剪辑片源容易漂移。</li>
+          <li><strong>开销</strong>：极低（分析仅占总耗时 ~1%），<strong>特别适合 3 分钟以内的短视频</strong>（避免抽样时间超过正式压制时间）。</li>
+        </ul>
+      </div>
+
+      <div id="pB" class="tab-panel">
+        <p><span class="pill pill-blue">单机最稳 · 闭环精准</span> 不猜参数，而是直接在视频时间轴上均匀抽取 3–5 段 10–20 秒片段，用真实目标编码器（SVT-AV1）试压并算 <strong>XPSNR / VMAF</strong>，通过<strong>插值二分搜索</strong>在 3–5 轮内锁定刚好达标的最大 CRF。</p>
+        <ul>
+          <li><strong>精度</strong>：高（消除模型漂移，且同步推算全片预计体积，超 <code>--max-encoded-percent</code> 自动中止）。</li>
+          <li><strong>开销</strong>：固定约 1–3 分钟搜索开销，正式压制仍为单遍 1-Pass CRF；<strong>最适合 5–120 分钟视频与 8 GB 内存 Mac</strong>。</li>
+        </ul>
+      </div>
+
+      <div id="pC" class="tab-panel">
+        <p><span class="pill pill-amber">压缩率天花板 · 高算力</span> 先按镜头硬切分段，再对每个镜头独立跑探针试压并拟合 <code>(Q, Metric)</code> 曲线，静态镜头拉高 CRF 省码率、复杂动作镜头压低 CRF 保画质。</p>
+        <ul>
+          <li><strong>精度与效率</strong>：最高，Netflix DO 实测较静态阶梯省 <strong>28%–38%</strong>，Av1an 在多镜头长片较全局 CRF 再省 <strong>10%–25%</strong>。</li>
+          <li><strong>开销</strong>：耗时 1.5×–3×，且多 worker 并发需要 16–32 GB 内存与 1.5×–2× 临时磁盘空间。</li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- Architecture Flowchart SVG -->
+    <div class="chart-box">
+      <div class="chart-title">图 4：面向单机 <code>vcomp</code> 的全流程自适应压缩决策管线</div>
+      <div class="chart-desc">把“体检 → 分类 → 寻优 → 防膨胀验收”串成自动化闭环，让每个视频拿到最适合自己的参数</div>
+      <svg class="diagram" viewBox="0 0 880 330" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+          </marker>
+        </defs>
+
+        <!-- Step 1: Probe -->
+        <rect x="14" y="24" width="170" height="115" rx="12" fill="#11182c" stroke="#38bdf8" stroke-width="1.6"/>
+        <text x="99" y="48" text-anchor="middle" fill="#38bdf8" font-size="12.5" font-weight="700">① 元数据快检 (0.1s)</text>
+        <text x="26" y="70" fill="#cbd7ee" font-size="11">• ffprobe 分辨率/时长/码率</text>
+        <text x="26" y="88" fill="#cbd7ee" font-size="11">• 识别 Hw=1 / te_is_reencode</text>
+        <text x="26" y="106" fill="#cbd7ee" font-size="11">• 已是低码 AV1 → 直接跳过</text>
+        <text x="26" y="124" fill="#cbd7ee" font-size="11">• 音频声道/码率/编码探测</text>
+
+        <line x1="184" y1="81" x2="216" y2="81" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)"/>
+
+        <!-- Step 2: Content Triage -->
+        <rect x="220" y="24" width="195" height="115" rx="12" fill="#11182c" stroke="#818cf8" stroke-width="1.6"/>
+        <text x="317" y="48" text-anchor="middle" fill="#818cf8" font-size="12.5" font-weight="700">② 轻量内容体检 (2–5s)</text>
+        <text x="232" y="70" fill="#cbd7ee" font-size="11">• fps=2 抽帧 signalstats(YDIF)</text>
+        <text x="232" y="88" fill="#cbd7ee" font-size="11">• scdet 切镜频率 &amp; cropdetect</text>
+        <text x="232" y="106" fill="#cbd7ee" font-size="11">• 判定：低动态 / 实拍 / 动漫 / 录屏</text>
+        <text x="232" y="124" fill="#cbd7ee" font-size="11">• 音频判定：纯人声 vs 音乐混合</text>
+
+        <line x1="415" y1="81" x2="447" y2="81" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)"/>
+
+        <!-- Step 3: Route Decision -->
+        <rect x="451" y="24" width="205" height="115" rx="12" fill="#11182c" stroke="#fbbf24" stroke-width="1.6"/>
+        <text x="553" y="48" text-anchor="middle" fill="#fbbf24" font-size="12.5" font-weight="700">③ 自适应策略路由</text>
+        <text x="463" y="70" fill="#cbd7ee" font-size="11">• 短片 (&lt;3–5m)：规则预测 CRF</text>
+        <text x="463" y="88" fill="#cbd7ee" font-size="11">• 中长片：抽样二分搜 CRF (XPSNR)</text>
+        <text x="463" y="106" fill="#cbd7ee" font-size="11">• 多镜头收藏：Av1an 分镜目标质量</text>
+        <text x="463" y="124" fill="#cbd7ee" font-size="11">• 音频自动分档：24k/48k/96k/128k</text>
+
+        <line x1="656" y1="81" x2="688" y2="81" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)"/>
+
+        <!-- Step 4: Verify & Commit -->
+        <rect x="692" y="24" width="174" height="115" rx="12" fill="#11182c" stroke="#34d399" stroke-width="1.6"/>
+        <text x="779" y="48" text-anchor="middle" fill="#34d399" font-size="12.5" font-weight="700">④ 安全落盘验收</text>
+        <text x="704" y="70" fill="#cbd7ee" font-size="11">• 临时文件原子写入</text>
+        <text x="704" y="88" fill="#cbd7ee" font-size="11">• 时长一致 + 可解码校验</text>
+        <text x="704" y="106" fill="#cbd7ee" font-size="11">• 体积未缩减 → 自动放弃</text>
+        <text x="704" y="124" fill="#cbd7ee" font-size="11">• 可选 XPSNR / VMAF 报告</text>
+
+        <!-- Bottom Mapping Cards -->
+        <line x1="317" y1="139" x2="317" y2="178" stroke="#818cf8" stroke-width="1.6" stroke-dasharray="4,3"/>
+        <line x1="110" y1="178" x2="770" y2="178" stroke="#475569" stroke-width="1.2"/>
+        <line x1="110" y1="178" x2="110" y2="196" stroke="#38bdf8" stroke-width="1.5" marker-end="url(#arrow)"/>
+        <line x1="330" y1="178" x2="330" y2="196" stroke="#38bdf8" stroke-width="1.5" marker-end="url(#arrow)"/>
+        <line x1="550" y1="178" x2="550" y2="196" stroke="#38bdf8" stroke-width="1.5" marker-end="url(#arrow)"/>
+        <line x1="770" y1="178" x2="770" y2="196" stroke="#38bdf8" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+        <rect x="14" y="200" width="192" height="112" rx="10" fill="#151e35" stroke="#263559"/>
+        <text x="110" y="222" text-anchor="middle" fill="#34d399" font-size="12" font-weight="700">低动态特写 (YDIF &lt; 1.0)</text>
+        <text x="26" y="244" fill="#cbd7ee" font-size="11">• 类似「美甲 li」固定机位</text>
+        <text x="26" y="262" fill="#cbd7ee" font-size="11">• 拉大 GOP=10s + CRF 34–40</text>
+        <text x="26" y="280" fill="#cbd7ee" font-size="11">• 轻度 FGS + Opus 48–64k</text>
+        <text x="26" y="298" fill="#34d399" font-size="11">→ 极易省下 85%–95% 体积</text>
+
+        <rect x="234" y="200" width="192" height="112" rx="10" fill="#151e35" stroke="#263559"/>
+        <text x="330" y="222" text-anchor="middle" fill="#38bdf8" font-size="12" font-weight="700">常规实拍 / 含噪 (YDIF 1–6)</text>
+        <text x="246" y="244" fill="#cbd7ee" font-size="11">• 如「qingchun」高码硬编</text>
+        <text x="246" y="262" fill="#cbd7ee" font-size="11">• CRF 28–34 + fgs-denoise=1</text>
+        <text x="246" y="280" fill="#cbd7ee" font-size="11">• variance-boost + Opus 96k</text>
+        <text x="246" y="298" fill="#38bdf8" font-size="11">→ 保持 VMAF 93+ 省 75%–85%</text>
+
+        <rect x="454" y="200" width="192" height="112" rx="10" fill="#151e35" stroke="#263559"/>
+        <text x="550" y="222" text-anchor="middle" fill="#818cf8" font-size="12" font-weight="700">动漫 / 2D 动画</text>
+        <text x="466" y="244" fill="#cbd7ee" font-size="11">• 平坦色块 + 锐利线条</text>
+        <text x="466" y="262" fill="#cbd7ee" font-size="11">• 强制 10-bit 防色带 + 关 FGS</text>
+        <text x="466" y="280" fill="#cbd7ee" font-size="11">• CRF 28–36 + Opus 96–128k</text>
+        <text x="466" y="298" fill="#818cf8" font-size="11">→ 线条锐利无色带省 70%–85%</text>
+
+        <rect x="674" y="200" width="192" height="112" rx="10" fill="#151e35" stroke="#263559"/>
+        <text x="770" y="222" text-anchor="middle" fill="#fbbf24" font-size="12" font-weight="700">录屏 / PPT / 网课</text>
+        <text x="686" y="244" fill="#cbd7ee" font-size="11">• 大量静止帧 + 锐利文字</text>
+        <text x="686" y="262" fill="#cbd7ee" font-size="11">• 开启 scm=1/3 + mpdecimate VFR</text>
+        <text x="686" y="280" fill="#cbd7ee" font-size="11">• 音频单声道 Opus voip 24–32k</text>
+        <text x="686" y="298" fill="#fbbf24" font-size="11">→ 可砍掉 80%–95% 体积</text>
+      </svg>
+    </div>
+  </section>
+
+  <!-- SECTION 5 -->
+  <section id="sec5">
+    <div class="sec-head">
+      <div class="sec-num">5</div>
+      <h2>本地落地的软硬件要求与四大工程避坑指南</h2>
+    </div>
+
+    <div class="grid-2" style="margin-bottom:20px;">
+      <div class="card">
+        <h3>硬件与环境要求（针对本机 M1 · 8 GB 实况）</h3>
+        <ul>
+          <li><strong>CPU（无 AV1 硬编）</strong>：全系 Apple Silicon（含 M3/M4）均无 AV1 硬件编码器，SVT-AV1 100% 走 ARM NEON 软编，务必使用原生 arm64 二进制。</li>
+          <li><strong>内存红线（最关键约束）</strong>：SVT-AV1 10-bit 在 1080p 下单 worker 占 <strong>1–2 GB RAM</strong>，4K 占 <strong>4–8 GB+</strong>。本机为 <strong>8 GB 统一内存</strong>，跑 <code>Av1an</code> 时务必限制 <code>--workers 1~2</code>（防 macOS 触发 SSD Swap 降速）；而 <strong><code>ab-av1</code> 单 worker 抽样搜 CRF 内存占用极低，完美契合 8 GB M1</strong>。</li>
+          <li><strong>临时磁盘空间</strong>：<code>ab-av1</code> 仅需数十 MB 临时片段空间；<code>Av1an</code> 分镜切片需预留预期输出体积的 <strong>1.5×–2×</strong> 空间。</li>
+          <li><strong>软件栈</strong>：本机已齐备 <code>ffmpeg 9.1</code>、<code>SVT-AV1 4.3.0</code>、<code>av1an 0.6.0</code>；如需直接调用 <code>ab-av1</code>，仅需一行 <code>brew install ab-av1</code>。</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h3>为什么本地闭环强烈推荐用 <code>XPSNR</code> 替代 <code>VMAF</code>？</h3>
+        <p>FFmpeg 7.1+（本机 9.1 已内置）原生集成了德国 Fraunhofer HHI 的 <strong>XPSNR（扩展感知加权 PSNR）</strong> 滤镜，<code>ab-av1</code> 也已原生支持 <code>--min-xpsnr</code>：</p>
+        <ul>
+          <li><strong>速度碾压</strong>：<code>xpsnr</code> 在 Apple Silicon 上可达数百 FPS，比 <code>libvmaf</code> <strong>快 3–5 倍以上</strong>，且无需加载外部模型文件。</li>
+          <li><strong>换算标尺</strong>：实践经验中，<strong>XPSNR 40–42 dB ≈ VMAF 90–95</strong>（<code>40 dB</code> 对应高压缩清晰档 ~VMAF 90–92；<code>42 dB</code> 对应视觉透明档 ~VMAF 94–95）。</li>
+          <li><strong>防作弊</strong>：不会像标准 VMAF 那样被人工锐化“刷高分”，在自动搜索循环中极稳。</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="callout callout-danger">
+      <strong>工程落地必须防范的 4 个经典“翻车陷阱”：</strong>
+      <ol style="padding-left:20px; margin-top:8px; color:#f1d5dc;">
+        <li style="margin-bottom:6px;"><strong>噪点/胶片颗粒欺骗复杂度指标</strong>：暗光噪点会人为拉高 <code>YDIF</code> 和 <code>SI/TI</code>，导致系统把“静态暗光镜头”误判为“剧烈运动”而给过低 CRF。<em>对策</em>：做特征分析前先 <code>scale=640:-2</code> 轻度下采样滤除像素级热噪。</li>
+        <li style="margin-bottom:6px;"><strong>VMAF 与 FGS 合成颗粒的盲区</strong>：AV1 解码端合成的颗粒是随机种子生成的，与原片像素不对齐，<strong>会被 VMAF 误扣分</strong>（即便人眼觉得很自然）。<em>对策</em>：搜 CRF 探针阶段关闭 FGS，或改用 XPSNR / SSIMULACRA2 评测。</li>
+        <li style="margin-bottom:6px;"><strong>短片抽样开销倒挂</strong>：对 &lt;3 分钟的视频跑 4 轮 <code>ab-av1</code> 抽样搜索，搜索耗时可能超过直接压完整片。<em>对策</em>：按时长自动分流——短片走快速特征规则，中长片走抽样闭环。</li>
+        <li><strong>音频误升码与过度降分辨率</strong>：绝不把原本 64k AAC 强转成 128k Opus，也绝不把 540p 放大到 720p；自适应管线必须内置 <code>min(原值, 目标上限)</code> 与“压完没变小自动放弃”硬护栏。</li>
+      </ol>
+    </div>
+  </section>
+
+  <!-- SECTION 6 -->
+  <section id="sec6">
+    <div class="sec-head">
+      <div class="sec-num">6</div>
+      <h2>给 <code>vcomp</code> 项目的“自适应模式”落地升级蓝图</h2>
+    </div>
+
+    <p style="color:#cbd7ee; margin-bottom:16px;">
+      结合前面你已经搭建好的 <code>vcomp</code> 代码库与本次调研，我们不需要推倒重来，只需在现有架构上新增一个 <strong><code>--mode auto</code>（智能自适应模式）</strong>，按视频时长与特征自动触发三级策略：
+    </p>
+
+    <div class="grid-3">
+      <div class="card">
+        <h3><span class="pill pill-green">Tier 1</span> 快速分诊（&lt; 3–5 分钟短片）</h3>
+        <p><strong>分析耗时：2–5 秒</strong></p>
+        <ul>
+          <li><code>ffprobe</code> 检测 <code>Hw=1</code> / 码率冗余度与黑边；</li>
+          <li><code>fps=2,scale=640:-2,signalstats</code> 提取平均/中位 <code>YDIF</code> 与切镜率；</li>
+          <li>自动映射最优 <code>(CRF 28–40, fgs-denoise=1, Opus 48–96k)</code>，一步直接压制。</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h3><span class="pill pill-blue">Tier 2</span> 闭环搜 CRF（5–120 分钟主力）</h3>
+        <p><strong>分析耗时：1–3 分钟</strong></p>
+        <ul>
+          <li>调用 <code>ab-av1</code>（或内置同款 3–5 段抽样插值二分搜索）；</li>
+          <li>以本机原生 <strong><code>XPSNR 40–42 dB</code></strong>（或 VMAF 92–95）为质量底线，锁定能达标的最大 CRF；</li>
+          <li>8 GB M1 内存零压力，彻底告别 <code>CRF 22</code> 这种盲目过保浪费。</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h3><span class="pill pill-amber">Tier 3</span> 分镜寻优（多镜头长片收藏）</h3>
+        <p><strong>分析耗时：长（后台挂机）</strong></p>
+        <ul>
+          <li>复用已实现的 <code>Av1an</code> 引擎，强制本机 8 GB 内存下 <code>--workers 2</code> 安全限流；</li>
+          <li>静态镜头自动给高 CRF、复杂镜头保底线，榨干单文件最后 15%–25% 空间。</li>
+        </ul>
+      </div>
+    </div>
+
+    <pre><code># 未来升级后理想的使用体验（零心智负担）：
+uv run vcomp compress /Users/egbert/Downloads/TG_download --mode auto --quality balanced
+# → 系统自动识别：美甲 li.mp4 (已是低码 AV1) 自动跳过；
+# → qingchun (3).mp4 (3m, Hw=1 8Mbps, 中高动态) 自动路由到 CRF 32 + fgs-denoise=1 + Opus 96k；
+# → 60 分钟长电影自动触发 XPSNR 41 dB 抽样二分搜 CRF，精准锁画质压到最小体积。</code></pre>
+  </section>
+
+  <!-- SECTION 7 -->
+  <section id="sec7">
+    <div class="sec-head">
+      <div class="sec-num">7</div>
+      <h2>数据边界、未决项与主要参考文献</h2>
+    </div>
+
+    <div class="callout callout-warn">
+      <strong>数据边界与未决项（Unresolved）：</strong>
+      <ul style="padding-left:18px; margin-top:6px; color:#f3e3b8;">
+        <li><strong>纯人声 vs 音乐的自动音频分类</strong>：轻量级方案（如 <code>inaSpeechSegmenter</code> / <code>YAMNet</code>）需引入额外 Python/TFLite 依赖；若希望保持 <code>vcomp</code> 零重依赖，初期可先用音频声道数 + <code>astats</code> 动态范围/频谱特征做启发式分档，后续按需加模型。</li>
+        <li><strong>XPSNR 与 VMAF 的片源波动</strong>：40–42 dB ↔ VMAF 90–95 是通用统计区间，具体到极端暗光或强动漫片源可能存在 ±1.5 dB 偏移，建议首次在本地视频库抽 3–5 个代表片源做一次标定。</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h3>主要一手参考文献</h3>
+      <ul>
+        <li>Netflix TechBlog — Per-Title / Dynamic Optimizer &amp; AV1 Film Grain Synthesis: <a href="https://netflixtechblog.com/" target="_blank">netflixtechblog.com</a></li>
+        <li>AWS Elemental MediaConvert — QVBR &amp; Automated ABR: <a href="https://docs.aws.amazon.com/mediaconvert/latest/ug/using-qvbr.html" target="_blank">AWS Documentation</a></li>
+        <li>Bitmovin &amp; CD Lab ATHENA — VCA (Video Complexity Analyzer) &amp; Per-Title Encoding: <a href="https://github.com/cd-athena/VCA" target="_blank">github.com/cd-athena/VCA</a></li>
+        <li><code>ab-av1</code> — Automated Sample-Based CRF Search (VMAF &amp; XPSNR): <a href="https://github.com/alexheretic/ab-av1" target="_blank">github.com/alexheretic/ab-av1</a></li>
+        <li><code>Av1an</code> — Scene-Split Per-Shot Target-Quality Framework: <a href="https://github.com/rust-av/Av1an" target="_blank">github.com/rust-av/Av1an</a></li>
+        <li>Fraunhofer HHI / FFmpeg — Native <code>xpsnr</code>, <code>libvmaf</code>, <code>signalstats</code>, <code>scdet</code>, <code>cropdetect</code>: <a href="https://ffmpeg.org/ffmpeg-filters.html" target="_blank">ffmpeg.org/ffmpeg-filters.html</a></li>
+        <li>VQEG — ITU-T P.910 <code>siti-tools</code>: <a href="https://github.com/VQEG/siti-tools" target="_blank">github.com/VQEG/siti-tools</a></li>
+        <li>AOMedia SVT-AV1 Official Parameters &amp; v4.0 Release: <a href="https://gitlab.com/AOMediaCodec/SVT-AV1" target="_blank">gitlab.com/AOMediaCodec/SVT-AV1</a></li>
+      </ul>
+    </div>
+  </section>
+
+  <footer>
+    Generated by Antigravity Deep Research · 2026-12-11 · 专为本地 <code>video_compression (vcomp)</code> 项目定制
+  </footer>
+</div>
+
+<script>
+  function switchTab(evt, panelId) {
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+    evt.currentTarget.classList.add('active');
+    document.getElementById(panelId).classList.add('active');
+  }
+</script>
+</body>
+</html>
