@@ -15,7 +15,7 @@ from vcomp.config import (
 )
 from vcomp.encoders.av1an_av1 import build_av1an_command
 from vcomp.encoders.ffmpeg_av1 import build_ffmpeg_command
-from vcomp.planner import build_adaptive_plan
+from vcomp.planner import _select_stratified_timestamps, build_adaptive_plan
 from vcomp.probe import VideoInfo, _detect_true_vfr, _parse_side_data, discover_videos, should_skip
 from vcomp.profiles import (
     build_audio_args,
@@ -27,7 +27,7 @@ from vcomp.profiles import (
     format_ffmpeg_svtav1_params,
 )
 from vcomp.runner import resolve_output_path
-from vcomp.triage import TriageReport, _needs_idet_check, _parse_idet_counts, classify_content
+from vcomp.triage import SegmentStat, TriageReport, _needs_idet_check, _parse_idet_counts, _triage_anchor_plan, classify_content
 
 
 def _sample_info(**overrides: object) -> VideoInfo:
@@ -527,3 +527,71 @@ def test_refactored_planner_bpp_mono_silence_spatial_and_vfr_guards() -> None:
     assert plan_anime.effective_config.tune == 0
     assert plan_anime.effective_config.film_grain == 0
     assert plan_anime.effective_config.enable_variance_boost is True
+
+
+def test_step4_gpf_routing_long_video_ladder_and_stratified_sampling() -> None:
+    # 1. Tiny workload (58s 360p@16.7fps, 3.2 MB -> 0.22 GPF) routes to Paradigm A directly
+    tiny_info = _sample_info(
+        duration=58.1,
+        size_bytes=3_350_000,
+        width=360,
+        height=640,
+        fps=16.667,
+        video_bitrate_kbps=456.0,
+    )
+    plan_tiny = build_adaptive_plan(tiny_info, TriageReport(), VcompConfig())
+    assert plan_tiny.paradigm == "A_heuristic"
+    assert plan_tiny.search_budget is None
+
+    # 2. Short 90s 4K@60fps (44.8 GPF >= 12) upgrades to Preset 6 fine probe
+    short_4k = _sample_info(
+        duration=90.0,
+        size_bytes=250_000_000,
+        width=3840,
+        height=2160,
+        fps=60.0,
+    )
+    plan_4k = build_adaptive_plan(short_4k, TriageReport(), VcompConfig())
+    assert plan_4k.paradigm == "B_sample_search"
+    assert plan_4k.search_budget is not None
+    assert plan_4k.search_budget.probe_preset == 6
+    assert plan_4k.search_budget.sample_seconds == 4.0
+
+    # 3. Long 30-min video (9 triage anchors -> 6x7s stratified) & 90-min video (12 anchors -> 8x8s)
+    assert _triage_anchor_plan(1800.0) == (9, 7.0)
+    assert _triage_anchor_plan(5400.0) == (12, 6.0)
+
+    anchors_9 = [
+        SegmentStat(timestamp=100.0 + i * 180.0, duration=7.0, ydif_mean=float(2 + i * 3), yavg_mean=135.0)
+        for i in range(9)
+    ]
+    # Make anchor #2 distinctly dark (YAVG=60) so stratified selector must include it
+    anchors_9[2].yavg_mean = 60.0
+    long_30m = _sample_info(duration=1800.0, size_bytes=600_000_000, width=1080, height=1920, fps=30.0)
+    plan_30m = build_adaptive_plan(long_30m, TriageReport(segment_stats=anchors_9), VcompConfig())
+    assert plan_30m.paradigm == "B_sample_search"  # Av1an stays manual
+    assert plan_30m.search_budget is not None
+    assert plan_30m.search_budget.sample_count == 6
+    assert plan_30m.search_budget.sample_seconds == 7.0
+    assert plan_30m.search_budget.strategy == "stratified"
+    assert len(plan_30m.search_budget.timestamps) == 6
+    assert anchors_9[0].timestamp in plan_30m.search_budget.timestamps  # calmest
+    assert anchors_9[-1].timestamp in plan_30m.search_budget.timestamps  # highest motion
+    assert anchors_9[2].timestamp in plan_30m.search_budget.timestamps  # darkest guardrail
+
+    # 4. Ultra-long 90-min video -> 8x8s = 64s total sample coverage, never auto-routes to C_av1an
+    anchors_12 = [
+        SegmentStat(timestamp=200.0 + i * 400.0, duration=6.0, ydif_mean=float(3 + i * 2), yavg_mean=130.0)
+        for i in range(12)
+    ]
+    long_90m = _sample_info(duration=5400.0, size_bytes=1_400_000_000, width=1080, height=1920, fps=30.0)
+    plan_90m = build_adaptive_plan(long_90m, TriageReport(segment_stats=anchors_12), VcompConfig())
+    assert plan_90m.paradigm == "B_sample_search"
+    assert plan_90m.search_budget is not None
+    assert plan_90m.search_budget.sample_count == 8
+    assert plan_90m.search_budget.sample_seconds == 8.0
+    assert plan_90m.search_budget.strategy == "stratified"
+    assert len(plan_90m.search_budget.timestamps) == 8
+
+    # Direct helper edge-case check: returns [] when fewer anchors than requested samples
+    assert _select_stratified_timestamps(anchors_9[:2], count=4, duration=600.0, seg_sec=6.0) == []

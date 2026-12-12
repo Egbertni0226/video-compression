@@ -9,11 +9,11 @@ import subprocess
 import sys
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from vcomp.config import ContainerFormat, ContentType, QualityTier, VcompConfig
 from vcomp.probe import VideoInfo
-from vcomp.triage import TriageReport
+from vcomp.triage import SegmentStat, TriageReport
 
 DecisionOwner = Literal["encoder_native", "vcomp_table", "vcomp_heuristic", "user_override"]
 Paradigm = Literal["A_heuristic", "B_sample_search", "C_av1an"]
@@ -29,6 +29,17 @@ class DecisionEntry(BaseModel):
     reason: str
 
 
+class SearchBudget(BaseModel):
+    """Step 4 search budget passed to Step 5 Paradigm B closed-loop CRF search."""
+
+    sample_count: int
+    sample_seconds: float
+    probe_preset: int
+    max_rounds: int
+    timestamps: list[float] = Field(default_factory=list)
+    strategy: Literal["stratified", "uniform"] = "uniform"
+
+
 class AdaptivePlan(BaseModel):
     """Complete Step 3 & 4 output ready for Step 5 search or Step 6 encode."""
 
@@ -37,6 +48,7 @@ class AdaptivePlan(BaseModel):
     target_vmaf: float
     target_xpsnr: float
     recommended_samples: int | None = None
+    search_budget: SearchBudget | None = None
     effective_config: VcompConfig
     traces: list[DecisionEntry]
 
@@ -539,12 +551,61 @@ def _plan_rate_and_quality_targets(ctx: _PlanContext) -> None:
         ctx.updates["search_metric"] = "vmaf"
 
 
-def _route_paradigm(ctx: _PlanContext) -> tuple[Paradigm, str, int | None]:
-    """Step 4: Route between Paradigm A (direct heuristic) and Paradigm B (closed-loop sample search)."""
+def _compute_gpf(info: VideoInfo) -> float:
+    """Compute total Giga-Pixel-Frames (width * height * fps * duration / 1e9) as encoding workload."""
+    if info.pixels <= 0 or info.fps <= 0 or info.duration <= 0:
+        return 0.0
+    return (info.pixels * info.fps * info.duration) / 1e9
+
+
+def _select_stratified_timestamps(
+    segment_stats: list[SegmentStat],
+    count: int,
+    duration: float,
+    seg_sec: float,
+) -> list[float]:
+    """Select complexity-stratified timestamps (calm + median + high-motion + darkest) from triage anchors."""
+    if count <= 0 or len(segment_stats) < count:
+        return []
+
+    by_motion = sorted(segment_stats, key=lambda s: s.ydif_mean)
+    n = len(by_motion)
+    if count == 1:
+        chosen = [by_motion[n // 2]]
+    else:
+        idxs = sorted({round(i * (n - 1) / (count - 1)) for i in range(count)})
+        # Top up if rounding caused fewer than count distinct indices
+        cursor = 0
+        while len(idxs) < count and cursor < n:
+            if cursor not in idxs:
+                idxs.append(cursor)
+            cursor += 1
+        idxs.sort()
+        chosen = [by_motion[i] for i in idxs[:count]]
+
+    # Dark-scene guardrail: ensure the darkest anchor (YAVG < 85) is always represented in >=3 samples
+    dark_candidates = [s for s in segment_stats if s.yavg_mean < 85.0]
+    if dark_candidates and count >= 3:
+        darkest = min(dark_candidates, key=lambda s: s.yavg_mean)
+        if darkest not in chosen:
+            # Replace an interior slot (preserve calmest chosen[0] and busiest chosen[-1])
+            chosen[count // 2] = darkest
+
+    max_ss = max(0.0, duration - seg_sec) if duration > 0 else 0.0
+    clamped = sorted({round(min(max(0.0, s.timestamp), max_ss), 2) for s in chosen})
+    return clamped if len(clamped) == count else []
+
+
+def _route_paradigm(ctx: _PlanContext) -> tuple[Paradigm, str, SearchBudget | None]:
+    """Step 4: Workload (GPF) + duration-scaled + complexity-stratified Paradigm A/B router.
+
+    Note: Av1an (Paradigm C) is intentionally reserved for explicit manual `--mode ultimate`.
+    """
     info, tr = ctx.info, ctx.triage
     eff_metric = str(ctx.updates.get("search_metric", ctx.base_config.search_metric))
     target_val = ctx.target_vmaf if eff_metric == "vmaf" else ctx.target_xpsnr
     heuristic_crf = int(ctx.updates.get("crf", ctx.base_config.crf))
+    gpf = _compute_gpf(info)
 
     if "crf" in ctx.overrides:
         return (
@@ -553,41 +614,76 @@ def _route_paradigm(ctx: _PlanContext) -> tuple[Paradigm, str, int | None]:
             None,
         )
 
-    if info.duration < 30.0:
+    if info.duration < 20.0:
         return (
             "A_heuristic",
-            f"极短片 ({info.duration:.0f}s < 30s) 走范式 A：采用多维标定规则直接锁定 CRF {heuristic_crf}",
+            f"极短片 ({info.duration:.0f}s < 20s) 走范式 A：采用多维标定规则直接锁定 CRF {heuristic_crf}",
             None,
         )
 
-    high_cut_variance = (
+    if gpf > 0.0 and gpf < 0.8 and info.size_mb < 8.0:
+        return (
+            "A_heuristic",
+            (
+                f"极轻算力小片 ({gpf:.2f} GPF, {info.size_mb:.1f} MB) 走范式 A："
+                f"直接正片压制比试压更快，采用标定 CRF {heuristic_crf}"
+            ),
+            None,
+        )
+
+    high_variance = (
         tr.scene_cuts_per_min >= 12.0
         or tr.ydif_median >= 22.0
         or (tr.ydif_median > 0 and tr.ydif_max > max(35.0, tr.ydif_median * 3.5))
     )
-    if info.duration < 300.0:
-        samples = 3 if high_cut_variance and info.duration >= 40.0 else 2
-        cut_note = f"（高频切镜/突发动态加密至 {samples} 段抽样）" if samples > 2 else ""
-        return (
-            "B_sample_search",
-            (
-                f"短片 ({info.duration:.0f}s) 走范式 B 快速代理寻优{cut_note}："
-                f"{samples}×3s 抽样 + Preset 8 + Logit-Secant 3 步锁死 {eff_metric.upper()} ≥ {target_val}"
-            ),
-            samples,
-        )
 
-    samples = 4 if high_cut_variance else 3
-    ram_note = f"，本机 {ctx.ram_gb:.0f} GB 内存自适应并发" if ctx.ram_gb else ""
-    cut_note = f"（切镜 {tr.scene_cuts_per_min:.1f}/min 加密至 4 段）" if samples > 3 else ""
-    return (
-        "B_sample_search",
-        (
-            f"中长片 ({info.duration/60:.1f} 分钟 ≥ 5 分钟{ram_note}) 走范式 B{cut_note}："
-            f"{samples}×5s 抽样闭环 Logit-Secant 搜 CRF (目标 {eff_metric.upper()} ≥ {target_val})"
-        ),
-        samples,
+    # Duration-scaled sampling ladder (long videos use 6-8s windows to match 10s GOP steady-state)
+    if info.duration < 180.0:  # 20s - 3 min
+        samples = 3 if (high_variance and info.duration >= 40.0) else 2
+        seg_sec = 4.0
+        max_rounds = 3
+        probe_preset = 6 if gpf >= 12.0 else 8
+        tier_label = "短片精细寻优" if probe_preset == 6 else "短片快速代理寻优"
+    elif info.duration < 900.0:  # 3 - 15 min
+        samples = 5 if high_variance else 4
+        seg_sec = 6.0
+        max_rounds = 4
+        probe_preset = 7
+        tier_label = "中片标准寻优"
+    elif info.duration < 2700.0:  # 15 - 45 min
+        samples = 7 if high_variance else 6
+        seg_sec = 7.0
+        max_rounds = 4
+        probe_preset = 7
+        tier_label = "长片宽覆盖寻优"
+    else:  # > 45 min (1 - 2.5h+)
+        samples = 8
+        seg_sec = 8.0
+        max_rounds = 4
+        probe_preset = 7
+        tier_label = "超长片全周期寻优"
+
+    stratified_ts = _select_stratified_timestamps(tr.segment_stats, samples, info.duration, seg_sec)
+    strategy: Literal["stratified", "uniform"] = "stratified" if stratified_ts else "uniform"
+    budget = SearchBudget(
+        sample_count=samples,
+        sample_seconds=seg_sec,
+        probe_preset=probe_preset,
+        max_rounds=max_rounds,
+        timestamps=stratified_ts,
+        strategy=strategy,
     )
+
+    total_sample_sec = int(samples * seg_sec)
+    strat_note = "体检分层选点" if strategy == "stratified" else "等距分布抽样"
+    dur_str = f"{info.duration/60:.1f} 分钟" if info.duration >= 180.0 else f"{info.duration:.0f}s"
+    gpf_note = f", {gpf:.1f} GPF" if gpf > 0 else ""
+    reason = (
+        f"{tier_label} ({dur_str}{gpf_note}) 走范式 B（{strat_note}）："
+        f"{samples}×{seg_sec:.0f}s (共 {total_sample_sec}s) + Preset {probe_preset} + "
+        f"Logit-Secant 最多 {max_rounds} 步锁死 {eff_metric.upper()} ≥ {target_val}"
+    )
+    return "B_sample_search", reason, budget
 
 
 def _apply_layer4_user_overrides(ctx: _PlanContext) -> None:
@@ -635,7 +731,7 @@ def build_adaptive_plan(
     _plan_psychovisual_and_integrity(ctx)
     _plan_audio(ctx)
     _plan_rate_and_quality_targets(ctx)
-    paradigm, paradigm_reason, rec_samples = _route_paradigm(ctx)
+    paradigm, paradigm_reason, search_budget = _route_paradigm(ctx)
     _apply_layer4_user_overrides(ctx)
 
     effective_cfg = base_config.model_copy(update=ctx.updates)
@@ -644,7 +740,8 @@ def build_adaptive_plan(
         paradigm_reason=paradigm_reason,
         target_vmaf=ctx.target_vmaf,
         target_xpsnr=ctx.target_xpsnr,
-        recommended_samples=rec_samples,
+        recommended_samples=search_budget.sample_count if search_budget else None,
+        search_budget=search_budget,
         effective_config=effective_cfg,
         traces=ctx.traces,
     )

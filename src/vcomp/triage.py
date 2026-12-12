@@ -11,13 +11,23 @@ from collections import Counter
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from vcomp.probe import VideoInfo
 
 
+class SegmentStat(BaseModel):
+    """Per-anchor complexity snapshot captured during lightweight triage."""
+
+    timestamp: float
+    duration: float
+    ydif_mean: float = 0.0
+    yavg_mean: float = 128.0
+    scene_cuts: int = 0
+
+
 class TriageReport(BaseModel):
-    """Structured content characteristics extracted in a ~2-3s lightweight pass."""
+    """Structured content characteristics extracted in a lightweight pass."""
 
     ydif_mean: float = 0.0
     ydif_median: float = 0.0
@@ -35,7 +45,23 @@ class TriageReport(BaseModel):
     is_interlaced: bool = False
     interlace_scan_type: Literal["progressive", "tff", "bff", "unknown"] = "progressive"
     detected_content: Literal["screen", "anime", "low_motion", "live"] = "live"
+    segment_stats: list[SegmentStat] = Field(default_factory=list)
     elapsed_seconds: float = 0.0
+
+
+def _triage_anchor_plan(duration: float) -> tuple[int, float]:
+    """Scale triage anchor count & window length by duration to map long-video complexity."""
+    if duration <= 0:
+        return 1, 3.0
+    if duration < 45.0:
+        return 3, min(10.0, max(3.0, duration))
+    if duration < 180.0:
+        return 4, 10.0
+    if duration < 900.0:  # 3 - 15 min
+        return 6, 8.0
+    if duration < 2700.0:  # 15 - 45 min
+        return 9, 7.0
+    return 12, 6.0  # > 45 min (1 - 2.5h+)
 
 
 def _sample_timestamps(duration: float, count: int, segment_len: float) -> list[float]:
@@ -222,16 +248,17 @@ def _parse_idet_counts(stderr_text: str) -> tuple[int, int, int]:
 
 
 def run_triage(info: VideoInfo) -> TriageReport:
-    """Run fast multi-segment triage (YDIF, cropdetect, scdet, optional idet) + Wavelet-MAD noise sigma."""
+    """Run fast multi-anchor triage (YDIF, cropdetect, scdet, optional idet) + spatial/noise analysis."""
     t0 = time.perf_counter()
 
-    seg_len = min(15.0, max(3.0, info.duration))
-    timestamps = _sample_timestamps(info.duration, count=3, segment_len=seg_len)
+    anchor_count, seg_len = _triage_anchor_plan(info.duration)
+    timestamps = _sample_timestamps(info.duration, count=anchor_count, segment_len=seg_len)
 
     ydifs: list[float] = []
     yavgs: list[float] = []
     sats: list[float] = []
     crops: list[str] = []
+    segment_stats: list[SegmentStat] = []
     sc_count = 0
     sampled_seconds = 0.0
     run_idet = _needs_idet_check(info)
@@ -272,11 +299,24 @@ def run_triage(info: VideoInfo) -> TriageReport:
         # Drop the very first frame of each segment (signalstats emits YDIF=0.0 with no prior frame)
         if len(seg_ydifs) > 1 and seg_ydifs[0] == 0.0:
             seg_ydifs = seg_ydifs[1:]
+        seg_yavgs = [float(m) for m in re.findall(r"lavfi\.signalstats\.YAVG=([0-9.]+)", text)]
+        seg_sats = [float(m) for m in re.findall(r"lavfi\.signalstats\.SATAVG=([0-9.]+)", text)]
+        seg_sc = len(re.findall(r"lavfi\.scd\.score:\s*([0-9.]+)", text))
+
         ydifs.extend(seg_ydifs)
-        yavgs.extend(float(m) for m in re.findall(r"lavfi\.signalstats\.YAVG=([0-9.]+)", text))
-        sats.extend(float(m) for m in re.findall(r"lavfi\.signalstats\.SATAVG=([0-9.]+)", text))
+        yavgs.extend(seg_yavgs)
+        sats.extend(seg_sats)
         crops.extend(re.findall(r"crop=([0-9]+:[0-9]+:[0-9]+:[0-9]+)", text))
-        sc_count += len(re.findall(r"lavfi\.scd\.score:\s*([0-9.]+)", text))
+        sc_count += seg_sc
+        segment_stats.append(
+            SegmentStat(
+                timestamp=ss,
+                duration=round(actual_t, 2),
+                ydif_mean=round(statistics.mean(seg_ydifs), 2) if seg_ydifs else 0.0,
+                yavg_mean=round(statistics.mean(seg_yavgs), 1) if seg_yavgs else 128.0,
+                scene_cuts=seg_sc,
+            )
+        )
         if run_idet:
             tff_c, bff_c, prog_c = _parse_idet_counts(text)
             idet_tff += tff_c
@@ -357,5 +397,6 @@ def run_triage(info: VideoInfo) -> TriageReport:
         is_interlaced=is_interlaced,
         interlace_scan_type=interlace_scan_type,
         detected_content=detected_content,
+        segment_stats=segment_stats,
         elapsed_seconds=round(time.perf_counter() - t0, 2),
     )

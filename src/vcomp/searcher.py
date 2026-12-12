@@ -182,17 +182,27 @@ def search_optimal_crf(
     metric = cfg.search_metric
     target = plan.target_xpsnr if metric == "xpsnr" else plan.target_vmaf
 
-    # Fast Preset-8 short-clip proxy mode (30s..300s) vs standard distributed mode (>= 300s)
-    short_clip_mode = info.duration < 300.0
-    default_samples = plan.recommended_samples or (2 if short_clip_mode else 3)
-    eff_samples = sample_count if sample_count is not None else default_samples
-    eff_seg_sec = sample_seconds if sample_seconds is not None else (3.0 if short_clip_mode else 5.0)
-    eff_rounds = max_rounds if max_rounds is not None else (3 if short_clip_mode else 4)
-    probe_preset_int = max(cfg.preset, 8 if short_clip_mode else 6)
+    # Honor Step 4 SearchBudget (GPF + duration-scaled + complexity-stratified timestamps)
+    budget = plan.search_budget
+    short_clip_mode = info.duration < 180.0
+    if budget is not None:
+        eff_samples = sample_count if sample_count is not None else budget.sample_count
+        eff_seg_sec = sample_seconds if sample_seconds is not None else budget.sample_seconds
+        eff_rounds = max_rounds if max_rounds is not None else budget.max_rounds
+        probe_preset_int = max(cfg.preset, budget.probe_preset)
+    else:
+        default_samples = plan.recommended_samples or (2 if short_clip_mode else 4)
+        eff_samples = sample_count if sample_count is not None else default_samples
+        eff_seg_sec = sample_seconds if sample_seconds is not None else (4.0 if short_clip_mode else 6.0)
+        eff_rounds = max_rounds if max_rounds is not None else (3 if short_clip_mode else 4)
+        probe_preset_int = max(cfg.preset, 8 if short_clip_mode else 6)
+
     probe_preset = str(probe_preset_int)
-    # Fast proxy presets (e.g. Preset 8 vs final Preset 4) produce ~10-15% larger bitstreams at the same CRF
+    # Fast proxy presets (e.g. Preset 8/7/6 vs final Preset 4) produce slightly larger bitstreams
     preset_gap = probe_preset_int - cfg.preset
-    proxy_size_factor = 0.90 if preset_gap >= 4 else (0.95 if preset_gap >= 2 else 1.0)
+    proxy_size_factor = (
+        0.90 if preset_gap >= 4 else (0.93 if preset_gap == 3 else (0.95 if preset_gap >= 2 else 1.0))
+    )
 
     svt_params = format_ffmpeg_svtav1_params(
         build_svtav1_params(cfg, fps=info.fps, info=info)
@@ -202,7 +212,15 @@ def search_optimal_crf(
     ram_gb = detect_system_ram_gb()
     probe_workers = cfg.resolved_probe_parallelism(ram_gb=ram_gb, pixels=info.pixels)
 
-    timestamps = _sample_timestamps(info.duration, count=eff_samples, segment_len=eff_seg_sec)
+    if (
+        budget is not None
+        and budget.timestamps
+        and sample_count is None
+        and sample_seconds is None
+    ):
+        timestamps = list(budget.timestamps)
+    else:
+        timestamps = _sample_timestamps(info.duration, count=eff_samples, segment_len=eff_seg_sec)
     total_sample_sec = len(timestamps) * eff_seg_sec
     est_audio_mb = _estimate_audio_mb(info, cfg.audio_bitrate_kbps)
     orig_mb = max(0.01, info.size_mb)
@@ -300,10 +318,11 @@ def search_optimal_crf(
                 _run_cancellable(enc_cmd)
                 if cancel_event is not None and cancel_event.is_set():
                     raise InterruptedError("任务已手动停止")
+                vmaf_sub = 3 if total_sample_sec >= 24.0 else 2
                 score = (
                     compute_xpsnr(out, ref)
                     if metric == "xpsnr"
-                    else _compute_sample_vmaf(out, ref, td_path)
+                    else _compute_sample_vmaf(out, ref, td_path, n_subsample=vmaf_sub)
                 )
                 return out.stat().st_size, score
 
@@ -348,6 +367,10 @@ def search_optimal_crf(
             if pt.score >= target - 0.25:
                 if best_passing is None or pt.crf > best_passing.crf:
                     best_passing = pt
+                # Early convergence stop: already within tight tolerance of target integer CRF
+                tight_upper = target + (0.30 if metric == "vmaf" else 0.25)
+                if pt.score <= tight_upper:
+                    break
                 low_crf = max(low_crf, pt.crf + 1)
             else:
                 high_crf = min(high_crf, pt.crf - 1)
