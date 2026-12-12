@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Literal
 
@@ -144,11 +145,17 @@ class StudioManager:
             self._loop.call_soon_threadsafe(_put)
 
     def get_snapshot(self) -> dict[str, Any]:
+        default_cfg = VcompConfig()
         with self._lock:
             return {
                 "scan_path": self._scan_path_str,
                 "is_running": self._running,
                 "ram_gb": self._ram_gb,
+                "hardware_budget": {
+                    "batch_concurrency": default_cfg.resolved_batch_concurrency(self._ram_gb),
+                    "probe_parallelism": default_cfg.resolved_probe_parallelism(self._ram_gb, 1920 * 1080),
+                    "av1an_workers_1080p": default_cfg.resolved_workers(self._ram_gb, 1920 * 1080),
+                },
                 "tasks": [self._tasks[tid].model_dump() for tid in self._task_order],
             }
 
@@ -321,11 +328,20 @@ class StudioManager:
                     self._tasks[tid].logs = self._tasks[tid].logs[-200:]
 
     def _run_worker(self, target_ids: list[str], config: VcompConfig, overrides: set[str]) -> None:
+        max_concurrent = config.resolved_batch_concurrency(self._ram_gb)
         try:
-            for tid in target_ids:
-                if self._cancel_event.is_set():
-                    break
-                self._process_one(tid, config, overrides)
+            if max_concurrent <= 1 or len(target_ids) <= 1:
+                for tid in target_ids:
+                    if self._cancel_event.is_set():
+                        break
+                    self._process_one(tid, config, overrides)
+            else:
+                def _run_if_active(tid: str) -> None:
+                    if not self._cancel_event.is_set():
+                        self._process_one(tid, config, overrides)
+
+                with ThreadPoolExecutor(max_workers=max_concurrent) as pool:
+                    list(pool.map(_run_if_active, target_ids))
         finally:
             with self._lock:
                 self._running = False

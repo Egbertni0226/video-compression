@@ -981,7 +981,12 @@
       } else if (snap.default_scan_path && !document.getElementById("pathInput").value) {
         document.getElementById("pathInput").value = snap.default_scan_path;
       }
-      if (snap.ram_gb) document.getElementById("estRam").textContent = snap.ram_gb + " GB";
+      if (snap.ram_gb) {
+        const hb = snap.hardware_budget;
+        document.getElementById("estRam").textContent = hb
+          ? (snap.ram_gb + " GB · " + hb.batch_concurrency + "任务/" + hb.probe_parallelism + "探针")
+          : (snap.ram_gb + " GB");
+      }
 
       if (resetChecks) {
         checkedIds = new Set(snap.tasks.filter(t => !t.skip_recommended).map(t => t.id));

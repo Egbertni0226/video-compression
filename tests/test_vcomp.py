@@ -255,3 +255,21 @@ def test_local_bin_path_injection_and_missing_check() -> None:
     assert str(bin_dir) in os.environ["PATH"].split(os.pathsep)
     # On this Mac host, core ffmpeg/ffprobe are present
     assert missing_dependencies(include_ultimate=False) == []
+
+
+def test_ram_adaptive_concurrency_scaling() -> None:
+    cfg = VcompConfig()
+    px_1080 = 1920 * 1080
+    px_4k = 3840 * 2160
+
+    # 8 GB host (e.g. Apple M1 8 GB): conservative to prevent swap
+    assert cfg.resolved_workers(ram_gb=8.0, pixels=px_1080) <= 2
+    assert cfg.resolved_workers(ram_gb=8.0, pixels=px_4k) == 1
+    assert cfg.resolved_probe_parallelism(ram_gb=8.0, pixels=px_1080) == 1
+    assert cfg.resolved_batch_concurrency(ram_gb=8.0) == 1
+
+    # 32 GB host (e.g. desktop Windows 32 GB): scales up probes & workers cleanly
+    assert cfg.resolved_probe_parallelism(ram_gb=32.0, pixels=px_1080) == 3
+    assert cfg.resolved_probe_parallelism(ram_gb=32.0, pixels=px_4k) == 2
+    assert cfg.resolved_workers(ram_gb=32.0, pixels=px_1080) >= 2
+    assert cfg.resolved_workers(ram_gb=32.0, pixels=px_4k) <= 4

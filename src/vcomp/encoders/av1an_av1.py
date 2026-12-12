@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from vcomp.config import ContainerFormat, VcompConfig
+from vcomp.planner import detect_system_ram_gb
 from vcomp.probe import VideoInfo
 from vcomp.profiles import build_audio_args, format_av1an_svtav1_params
 
@@ -75,7 +76,7 @@ def build_av1an_command(
         "--chunk-method",
         config.av1an_chunk_method,
         "--workers",
-        str(config.resolved_workers()),
+        str(config.resolved_workers(ram_gb=detect_system_ram_gb(), pixels=info.pixels)),
         "--temp",
         str(temp_dir),
         "--resume",

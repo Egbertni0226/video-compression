@@ -172,15 +172,44 @@ class VcompConfig(BaseModel):
         default=False,
         description="Keep Av1an temporary working directory after completion",
     )
+    batch_concurrency: int = Field(
+        default=0,
+        ge=0,
+        le=4,
+        description="Concurrent videos in batch queue (0 = auto based on RAM & CPU)",
+    )
 
-    def resolved_workers(self, ram_gb: float | None = None) -> int:
+    def resolved_workers(self, ram_gb: float | None = None, pixels: int = 0) -> int:
+        """Compute safe Av1an worker count from CPU cores, system RAM, and resolution."""
         if self.av1an_workers > 0:
             return self.av1an_workers
         cpu_count = os.cpu_count() or 4
-        by_cpu = max(2, min(6, cpu_count // 2))
-        if ram_gb is not None and ram_gb <= 10.0:
-            return min(2, by_cpu)
-        return by_cpu
+        by_cpu = max(2, min(8, cpu_count // 2))
+        if ram_gb is None:
+            return min(4, by_cpu)
+        per_worker_gb = 6.0 if pixels > 2_500_000 else (2.5 if pixels > 1_000_000 else 1.5)
+        reserve_gb = max(3.0, ram_gb * 0.25)
+        by_ram = max(1, int((ram_gb - reserve_gb) // per_worker_gb))
+        return max(1, min(by_cpu, by_ram))
+
+    def resolved_probe_parallelism(self, ram_gb: float | None = None, pixels: int = 0) -> int:
+        """Compute parallel sample probe count during Paradigm B CRF search."""
+        if ram_gb is None or ram_gb < 14.0:
+            return 1
+        if ram_gb >= 24.0:
+            return 2 if pixels > 2_500_000 else 3
+        return 1 if pixels > 2_500_000 else 2
+
+    def resolved_batch_concurrency(self, ram_gb: float | None = None) -> int:
+        """Compute concurrent video jobs in Web batch queue (0 = auto)."""
+        if self.batch_concurrency > 0:
+            return self.batch_concurrency
+        if self.mode == CompressionMode.ULTIMATE:
+            return 1
+        cpu_count = os.cpu_count() or 4
+        if ram_gb is not None and ram_gb >= 24.0 and cpu_count >= 12:
+            return 2
+        return 1
 
 
 DEFAULT_CONFIG_FILENAME = "vcomp.toml"

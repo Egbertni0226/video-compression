@@ -9,12 +9,13 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel
 
-from vcomp.planner import AdaptivePlan
+from vcomp.planner import AdaptivePlan, detect_system_ram_gb
 from vcomp.probe import VideoInfo
 from vcomp.profiles import build_svtav1_params, build_video_filter_args, format_ffmpeg_svtav1_params
 from vcomp.triage import _sample_timestamps
@@ -129,6 +130,8 @@ def search_optimal_crf(
     svt_params = format_ffmpeg_svtav1_params(build_svtav1_params(cfg, fps=info.fps))
     vf_args = build_video_filter_args(cfg, info=info)
     probe_preset = str(max(cfg.preset, 5))  # Use preset >= 5 during probing for fast convergence
+    ram_gb = detect_system_ram_gb()
+    probe_workers = cfg.resolved_probe_parallelism(ram_gb=ram_gb, pixels=info.pixels)
 
     timestamps = _sample_timestamps(info.duration, count=sample_count, segment_len=sample_seconds)
     total_sample_sec = len(timestamps) * sample_seconds
@@ -175,9 +178,9 @@ def search_optimal_crf(
             if crf_val in tested:
                 return tested[crf_val]
             t0 = time.perf_counter()
-            total_bytes = 0
-            scores: list[float] = []
-            for idx, ref in enumerate(ref_clips):
+
+            def _run_one_sample(item: tuple[int, Path]) -> tuple[int, float]:
+                idx, ref = item
                 out = td_path / f"enc_{crf_val}_{idx}.mp4"
                 enc_cmd = [
                     "ffmpeg",
@@ -200,11 +203,22 @@ def search_optimal_crf(
                     str(out),
                 ]
                 subprocess.run(enc_cmd, check=True)
-                total_bytes += out.stat().st_size
-                if metric == "xpsnr":
-                    scores.append(compute_xpsnr(out, ref))
-                else:
-                    scores.append(_compute_sample_vmaf(out, ref, td_path))
+                score = (
+                    compute_xpsnr(out, ref)
+                    if metric == "xpsnr"
+                    else _compute_sample_vmaf(out, ref, td_path)
+                )
+                return out.stat().st_size, score
+
+            indexed_refs = list(enumerate(ref_clips))
+            if probe_workers > 1 and len(indexed_refs) > 1:
+                with ThreadPoolExecutor(max_workers=probe_workers) as pool:
+                    sample_results = list(pool.map(_run_one_sample, indexed_refs))
+            else:
+                sample_results = [_run_one_sample(item) for item in indexed_refs]
+
+            total_bytes = sum(sz for sz, _ in sample_results)
+            scores = [sc for _, sc in sample_results]
 
             avg_score = round(sum(scores) / len(scores), 2)
             est_vid_mb = (total_bytes / (1024.0 * 1024.0)) * (info.duration / total_sample_sec)
