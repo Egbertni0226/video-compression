@@ -15,11 +15,9 @@ from vcomp.profiles import build_audio_args, format_av1an_svtav1_params
 
 
 def _create_ffmpeg_compat_shim(real_ffmpeg: str, shim_dir: Path) -> Path:
-    """Create a temporary ffmpeg shim that strips legacy input -thread_queue_size for FFmpeg 9+."""
+    """Create a cross-platform ffmpeg shim stripping legacy input -thread_queue_size for FFmpeg 9+."""
     shim_dir.mkdir(parents=True, exist_ok=True)
-    shim_path = shim_dir / "ffmpeg"
-    script = f"""#!{sys.executable}
-import os, sys
+    py_body = f"""import os, subprocess, sys
 
 real_ffmpeg = {real_ffmpeg!r}
 args = sys.argv[1:]
@@ -34,9 +32,19 @@ while i < len(args):
     filtered.append(args[i])
     i += 1
 
+if sys.platform == "win32":
+    raise SystemExit(subprocess.call([real_ffmpeg, *filtered]))
 os.execv(real_ffmpeg, [real_ffmpeg, *filtered])
 """
-    shim_path.write_text(script, encoding="utf-8")
+    if sys.platform == "win32":
+        shim_py = shim_dir / "_ffmpeg_shim.py"
+        shim_py.write_text(py_body, encoding="utf-8")
+        shim_cmd = shim_dir / "ffmpeg.cmd"
+        shim_cmd.write_text(f'@echo off\r\n"{sys.executable}" "{shim_py}" %*\r\n', encoding="utf-8")
+        return shim_dir
+
+    shim_path = shim_dir / "ffmpeg"
+    shim_path.write_text(f"#!{sys.executable}\n{py_body}", encoding="utf-8")
     shim_path.chmod(shim_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return shim_dir
 

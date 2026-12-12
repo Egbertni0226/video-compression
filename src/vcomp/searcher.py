@@ -127,7 +127,7 @@ def search_optimal_crf(
     target = plan.target_xpsnr if metric == "xpsnr" else plan.target_vmaf
 
     svt_params = format_ffmpeg_svtav1_params(build_svtav1_params(cfg, fps=info.fps))
-    vf_args = build_video_filter_args(cfg)
+    vf_args = build_video_filter_args(cfg, info=info)
     probe_preset = str(max(cfg.preset, 5))  # Use preset >= 5 during probing for fast convergence
 
     timestamps = _sample_timestamps(info.duration, count=sample_count, segment_len=sample_seconds)

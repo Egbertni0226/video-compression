@@ -57,11 +57,24 @@ def format_av1an_svtav1_params(config: VcompConfig, fps: float = 24.0) -> str:
     return " ".join(parts)
 
 
-def build_video_filter_args(config: VcompConfig) -> list[str]:
-    """Build optional video filter arguments (auto-crop and/or screen VFR deduplication)."""
+def build_video_filter_args(config: VcompConfig, info: VideoInfo | None = None) -> list[str]:
+    """Build optional video filter arguments (auto-crop, no-upscale downscale, screen VFR, max fps)."""
     filters: list[str] = []
     if config.crop_filter:
         filters.append(f"crop={config.crop_filter}")
+
+    if config.max_resolution != "orig":
+        cap = int(config.max_resolution)
+        if info is not None and info.width > 0 and info.height > 0:
+            short_edge = min(info.width, info.height)
+            if short_edge > cap:
+                if info.width >= info.height:
+                    filters.append(f"scale=-2:{cap}:flags=lanczos")
+                else:
+                    filters.append(f"scale={cap}:-2:flags=lanczos")
+        else:
+            filters.append(f"scale='min({cap},iw)':'min({cap},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos")
+
     if config.content_type == ContentType.SCREEN and config.screen_vfr:
         filters.append("mpdecimate")
 
@@ -70,12 +83,16 @@ def build_video_filter_args(config: VcompConfig) -> list[str]:
         args.extend(["-vf", ",".join(filters)])
     if config.content_type == ContentType.SCREEN and config.screen_vfr:
         args.extend(["-fps_mode", "vfr"])
+    if config.max_fps != "orig":
+        cap_fps = float(config.max_fps)
+        if info is None or info.fps <= 0 or info.fps > cap_fps + 0.5:
+            args.extend(["-fpsmax", config.max_fps])
     return args
 
 
 def build_audio_args(info: VideoInfo, config: VcompConfig) -> list[str]:
     """Build FFmpeg audio encoding arguments, copying Opus if already compact."""
-    if not info.has_audio:
+    if not info.has_audio or config.audio_bitrate_kbps == 0:
         return ["-an"]
 
     if config.audio_mono_voip:

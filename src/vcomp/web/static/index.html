@@ -1,0 +1,1292 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>vcomp Studio — 自适应视频压缩工作台</title>
+  <style>
+    :root {
+      --bg: #f5f6f8;
+      --surface: #ffffff;
+      --surface-subtle: #eef1f6;
+      --border: #dfe4ec;
+      --border-strong: #c7d0de;
+      --text: #111827;
+      --text-muted: #4b5563;
+      --accent: #1d4ed8;
+      --accent-hover: #1e40af;
+      --accent-soft: #eff4ff;
+      --ok: #047857;
+      --ok-soft: #ecfdf5;
+      --warn: #b45309;
+      --warn-soft: #fffbeb;
+      --err: #be123c;
+      --err-soft: #fff1f2;
+
+      --text-heading: 1.125rem;
+      --text-body: 0.875rem;
+      --text-sm: 0.8125rem;
+
+      --radius: 10px;
+      --radius-sm: 7px;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: var(--text-body);
+      line-height: 1.55;
+      font-variant-numeric: tabular-nums;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 0 24px;
+      height: 58px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .wordmark {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 1.0625rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text);
+      white-space: nowrap;
+    }
+    .wordmark-mark {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      background: var(--text);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-size: 13px;
+      font-weight: 800;
+    }
+
+    .seg {
+      display: inline-flex;
+      background: var(--surface-subtle);
+      padding: 3px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+    }
+    .seg label {
+      position: relative;
+      cursor: pointer;
+      padding: 5px 13px;
+      font-size: var(--text-sm);
+      font-weight: 500;
+      color: var(--text-muted);
+      border-radius: 6px;
+      white-space: nowrap;
+      transition: color 160ms var(--ease), background-color 160ms var(--ease);
+    }
+    .seg input {
+      position: absolute;
+      opacity: 0;
+      pointer-events: none;
+    }
+    .seg label:has(input:checked) {
+      background: var(--surface);
+      color: var(--text);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(17, 24, 39, 0.08);
+    }
+    .seg.full { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; width: 100%; }
+    .seg.full label { text-align: center; padding: 6px 8px; }
+
+    .btn-primary {
+      appearance: none;
+      border: 0;
+      background: var(--accent);
+      color: #fff;
+      font-family: inherit;
+      font-size: var(--text-body);
+      font-weight: 600;
+      padding: 8px 18px;
+      border-radius: 8px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 160ms var(--ease), transform 140ms var(--ease);
+    }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-primary:active { transform: translateY(1px); }
+    .btn-primary.danger { background: var(--err); }
+    .btn-primary.danger:hover { background: #9f1239; }
+    .btn-primary:disabled { opacity: 0.55; cursor: not-allowed; }
+
+    .btn-secondary {
+      appearance: none;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      font-family: inherit;
+      font-size: var(--text-body);
+      font-weight: 600;
+      padding: 0 14px;
+      height: 38px;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 160ms var(--ease), border-color 160ms var(--ease);
+    }
+    .btn-secondary:hover { background: var(--bg); border-color: var(--text-muted); }
+
+    .workspace {
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 20px 24px 48px;
+    }
+    .view-panel { display: none; }
+    .view-panel.active { display: block; }
+
+    .studio-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.65fr) minmax(320px, 1fr);
+      gap: 20px;
+      align-items: start;
+    }
+    @media (max-width: 1024px) {
+      .studio-grid { grid-template-columns: 1fr; }
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      min-width: 0;
+    }
+    .panel-section {
+      padding: 20px 22px;
+      border-bottom: 1px solid var(--border);
+    }
+    .panel-section:last-child { border-bottom: 0; }
+
+    .section-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+    h1, h2 {
+      font-size: var(--text-heading);
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text);
+    }
+    .muted { color: var(--text-muted); font-size: var(--text-sm); }
+
+    .source-bar {
+      display: flex;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .path-input {
+      flex: 1;
+      min-width: 0;
+      height: 38px;
+      padding: 0 12px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      color: var(--text);
+      font-family: inherit;
+      font-size: var(--text-body);
+      transition: border-color 160ms var(--ease);
+    }
+    .path-input:focus { outline: none; border-color: var(--accent); }
+    .select-box {
+      height: 36px;
+      padding: 0 10px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      color: var(--text);
+      font-family: inherit;
+      font-size: var(--text-body);
+      width: 100%;
+    }
+
+    .table-scroll { overflow-x: auto; max-height: 300px; overflow-y: auto; }
+    .table-scroll.no-max { max-height: none; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: var(--text-sm);
+    }
+    th, td {
+      padding: 10px 10px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+    }
+    th {
+      color: var(--text-muted);
+      font-weight: 600;
+      white-space: nowrap;
+      background: var(--bg);
+      position: sticky;
+      top: 0;
+      z-index: 2;
+    }
+    tbody tr {
+      cursor: pointer;
+      transition: background-color 140ms var(--ease);
+    }
+    tbody tr:hover { background: var(--bg); }
+    tbody tr.selected { background: var(--accent-soft); }
+    tbody tr:last-child td { border-bottom: 0; }
+
+    .file-name { font-weight: 600; color: var(--text); }
+    .file-meta { color: var(--text-muted); font-size: var(--text-sm); }
+    .num { text-align: right; white-space: nowrap; }
+    .nowrap { white-space: nowrap; }
+
+    .st {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 5px;
+      font-weight: 600;
+      font-size: var(--text-sm);
+      white-space: nowrap;
+    }
+    .st-run { background: var(--accent-soft); color: var(--accent); }
+    .st-ok { background: var(--ok-soft); color: var(--ok); }
+    .st-skip { background: var(--surface-subtle); color: var(--text-muted); }
+    .st-warn { background: var(--warn-soft); color: var(--warn); }
+    .st-err { background: var(--err-soft); color: var(--err); }
+
+    .pipeline-rail {
+      display: grid;
+      grid-template-columns: repeat(7, 1fr);
+      gap: 6px;
+      margin: 14px 0 16px;
+    }
+    @media (max-width: 760px) {
+      .pipeline-rail { grid-template-columns: repeat(2, 1fr); }
+    }
+    .step-node {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 9px;
+      background: var(--bg);
+      transition: border-color 160ms var(--ease), background-color 160ms var(--ease);
+    }
+    .step-node.done { background: var(--ok-soft); border-color: rgba(4, 120, 87, 0.3); }
+    .step-node.active { background: var(--accent-soft); border-color: var(--accent); }
+    .step-node.error { background: var(--err-soft); border-color: rgba(190, 18, 60, 0.35); }
+    .step-title { font-size: var(--text-sm); font-weight: 600; color: var(--text); margin-bottom: 2px; }
+    .step-sub { font-size: var(--text-sm); color: var(--text-muted); }
+    .step-node.done .step-sub { color: var(--ok); }
+    .step-node.active .step-sub { color: var(--accent); font-weight: 600; }
+    .step-node.error .step-sub { color: var(--err); font-weight: 600; }
+
+    .progress-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 6px;
+      font-size: var(--text-sm);
+    }
+    .progress-track {
+      height: 8px;
+      background: var(--surface-subtle);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+      border-radius: 999px;
+      transition: width 200ms var(--ease);
+    }
+
+    .metrics-row {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 16px;
+      padding: 14px 0;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      margin: 16px 0;
+    }
+    @media (max-width: 640px) { .metrics-row { grid-template-columns: repeat(2, 1fr); } }
+    .metric-label { font-size: var(--text-sm); color: var(--text-muted); }
+    .metric-value { font-size: var(--text-heading); font-weight: 700; color: var(--text); margin-top: 2px; }
+    .metric-value.ok { color: var(--ok); }
+    .metric-value.accent { color: var(--accent); }
+
+    .tab-bar {
+      display: flex;
+      gap: 20px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 14px;
+      overflow-x: auto;
+    }
+    .tab-link {
+      background: none;
+      border: 0;
+      border-bottom: 2px solid transparent;
+      padding: 8px 2px;
+      font-family: inherit;
+      font-size: var(--text-body);
+      font-weight: 500;
+      color: var(--text-muted);
+      cursor: pointer;
+      white-space: nowrap;
+      transition: color 160ms var(--ease), border-color 160ms var(--ease);
+    }
+    .tab-link.active {
+      color: var(--text);
+      font-weight: 600;
+      border-bottom-color: var(--accent);
+    }
+    .sub-panel { display: none; }
+    .sub-panel.active { display: block; }
+
+    .cmd-block {
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 14px 16px;
+      border-radius: var(--radius-sm);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.8125rem;
+      line-height: 1.65;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .log-block {
+      margin-top: 12px;
+      max-height: 180px;
+      overflow-y: auto;
+    }
+
+    .control-group { margin-bottom: 16px; }
+    .control-group:last-child { margin-bottom: 0; }
+    .control-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: var(--text-body);
+      font-weight: 600;
+      color: var(--text);
+      margin-bottom: 7px;
+    }
+    .control-grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+
+    .estimate-strip {
+      background: var(--surface-subtle);
+      border-radius: var(--radius-sm);
+      padding: 12px 14px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-top: 14px;
+    }
+    .est-k { font-size: var(--text-sm); color: var(--text-muted); }
+    .est-v { font-size: var(--text-body); font-weight: 700; color: var(--text); margin-top: 2px; }
+
+    input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+
+    .switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .switch-row:last-child { border-bottom: 0; }
+    .switch-row label { font-size: var(--text-body); color: var(--text); cursor: pointer; }
+    .switch-row input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+
+    details.expert-drawer summary {
+      list-style: none;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: var(--text-body);
+      font-weight: 600;
+      color: var(--text);
+    }
+    details.expert-drawer summary::-webkit-details-marker { display: none; }
+    details.expert-drawer[open] .chev { transform: rotate(180deg); }
+    .chev { display: inline-block; transition: transform 180ms var(--ease); color: var(--text-muted); }
+    .expert-body { margin-top: 14px; }
+
+    .empty-state {
+      padding: 28px 16px;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: var(--text-body);
+    }
+    .error-banner {
+      display: none;
+      background: var(--err-soft);
+      color: var(--err);
+      border: 1px solid rgba(190, 18, 60, 0.3);
+      border-radius: var(--radius-sm);
+      padding: 10px 14px;
+      margin-bottom: 14px;
+      font-size: var(--text-sm);
+      font-weight: 500;
+    }
+    .error-banner.show { display: block; }
+
+    svg.chart { width: 100%; height: auto; display: block; }
+
+    @media (max-width: 640px) {
+      .topbar-inner { height: auto; padding: 10px 14px; flex-wrap: wrap; gap: 10px; }
+      .workspace { padding: 14px 14px 40px; }
+      .panel-section { padding: 16px; }
+      .control-grid-2 { grid-template-columns: 1fr; }
+      .source-bar { flex-wrap: wrap; }
+      .path-input { flex: 1 1 100%; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; animation: none !important; }
+    }
+  </style>
+</head>
+<body>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="wordmark">
+        <span class="wordmark-mark">V</span>
+        <span>vcomp Studio</span>
+      </div>
+
+      <div class="seg" role="tablist" aria-label="主视图切换">
+        <label><input type="radio" name="mainView" value="workbench" checked onchange="switchMainView('workbench')" />压缩工作台</label>
+        <label><input type="radio" name="mainView" value="doctor" onchange="switchMainView('doctor')" />本机环境自检</label>
+      </div>
+
+      <button class="btn-primary" id="runBtn" onclick="toggleRun()">开始自适应压缩</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <div id="errBanner" class="error-banner"></div>
+
+    <!-- VIEW 1: WORKBENCH -->
+    <div id="view-workbench" class="view-panel active">
+      <div class="studio-grid">
+
+        <!-- LEFT COLUMN -->
+        <div class="panel">
+
+          <!-- 1. Source Scanner & Queue -->
+          <section class="panel-section">
+            <div class="section-head">
+              <h1>待压缩视频队列</h1>
+              <span class="muted" id="queueSummary">请输入本地视频文件或目录路径并点击扫描</span>
+            </div>
+
+            <div class="source-bar">
+              <input class="path-input" id="pathInput" type="text" placeholder="输入或选择本地视频文件 / 文件夹路径" value="" aria-label="视频文件或目录路径" onkeydown="if(event.key==='Enter') scanPath()" />
+              <button class="btn-secondary" id="pickFolderBtn" onclick="pickPath('folder')">选择文件夹</button>
+              <button class="btn-secondary" id="pickFileBtn" onclick="pickPath('file')">选单个文件</button>
+              <button class="btn-secondary" id="scanBtn" onclick="scanPath()">扫描</button>
+            </div>
+
+            <div class="table-scroll">
+              <table id="queueTable">
+                <thead>
+                  <tr>
+                    <th style="width: 32px;"><input type="checkbox" id="checkAll" checked onchange="toggleAllChecks(this.checked)" aria-label="全选" /></th>
+                    <th>文件</th>
+                    <th>源片规格</th>
+                    <th class="num">原体积</th>
+                    <th class="num">压制后</th>
+                    <th class="num">VMAF</th>
+                    <th>状态</th>
+                  </tr>
+                </thead>
+                <tbody id="queueBody">
+                  <tr>
+                    <td colspan="7" class="empty-state">点击上方「扫描」按钮加载本地视频队列</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- 2. Live 7-Step Execution Pipeline -->
+          <section class="panel-section">
+            <div class="section-head">
+              <h2 id="activeTitle">执行过程观测</h2>
+              <span class="muted" id="activeParadigm">选中队列中任意视频查看实时体检与参数决策</span>
+            </div>
+
+            <div class="progress-row">
+              <span id="progressLabel">尚未选择视频</span>
+              <strong id="progressPct">0%</strong>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill" id="progressBar" style="width: 0%;"></div>
+            </div>
+
+            <div class="pipeline-rail" id="pipelineRail">
+              <div class="step-node"><div class="step-title">1. 元数据快检</div><div class="step-sub">待执行</div></div>
+              <div class="step-node"><div class="step-title">2. 轻量体检</div><div class="step-sub">待执行</div></div>
+              <div class="step-node"><div class="step-title">3. 四层锁参数</div><div class="step-sub">待执行</div></div>
+              <div class="step-node"><div class="step-title">4. 范式路由</div><div class="step-sub">待执行</div></div>
+              <div class="step-node"><div class="step-title">5. 抽样搜 CRF</div><div class="step-sub">待执行</div></div>
+              <div class="step-node"><div class="step-title">6. 正式压制</div><div class="step-sub">待执行</div></div>
+              <div class="step-node"><div class="step-title">7. 验收落盘</div><div class="step-sub">待执行</div></div>
+            </div>
+
+            <div class="metrics-row">
+              <div>
+                <div class="metric-label">画面动态度 (YDIF)</div>
+                <div class="metric-value" id="mYdif">-</div>
+              </div>
+              <div>
+                <div class="metric-label">Wavelet-MAD 噪点 σ</div>
+                <div class="metric-value ok" id="mSigma">-</div>
+              </div>
+              <div>
+                <div class="metric-label">锁定 CRF / 音频</div>
+                <div class="metric-value accent" id="mCrf">-</div>
+              </div>
+              <div>
+                <div class="metric-label">压缩结果</div>
+                <div class="metric-value ok" id="mSave">-</div>
+              </div>
+            </div>
+
+            <div class="tab-bar">
+              <button class="tab-link active" onclick="switchSubTab(event, 'sub-trace')">决策追踪 (DecisionTrace)</button>
+              <button class="tab-link" onclick="switchSubTab(event, 'sub-curve')">抽样搜 CRF 曲线</button>
+              <button class="tab-link" onclick="switchSubTab(event, 'sub-cmd')">实时命令与日志</button>
+            </div>
+
+            <!-- Tab 1: DecisionTrace -->
+            <div id="sub-trace" class="sub-panel active">
+              <div class="table-scroll no-max">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>参数项</th>
+                      <th>锁定值</th>
+                      <th>负责方</th>
+                      <th>层级</th>
+                      <th>依据说明</th>
+                    </tr>
+                  </thead>
+                  <tbody id="traceBody">
+                    <tr><td colspan="5" class="empty-state">选中视频后将自动运行轻量体检并生成四层参数决策追踪单</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Tab 2: CRF Search Curve -->
+            <div id="sub-curve" class="sub-panel">
+              <div id="curveContainer" class="empty-state">中长片 (≥ 5 分钟) 在智能自适应模式下运行第 5 步抽样搜 CRF 时，此处会实时绘制收敛曲线</div>
+            </div>
+
+            <!-- Tab 3: Command & Logs -->
+            <div id="sub-cmd" class="sub-panel">
+              <div class="cmd-block" id="cmdPreview">尚未生成命令，请先扫描并选中视频</div>
+              <div class="cmd-block log-block" id="logPreview" style="display: none;"></div>
+            </div>
+          </section>
+        </div>
+
+        <!-- RIGHT COLUMN: 3-TIER PROGRESSIVE PARAMETER INSPECTOR -->
+        <aside class="panel" aria-label="压缩参数控制面板">
+          <section class="panel-section">
+            <div class="section-head">
+              <h2>压缩模式与目标</h2>
+              <span class="muted">改动即刻联动后端预览</span>
+            </div>
+
+            <div class="control-group">
+              <div class="control-label">
+                <span>执行模式</span>
+                <span class="muted" id="modeHint">7 步自动决策</span>
+              </div>
+              <div class="seg full">
+                <label><input type="radio" name="encMode" value="auto" checked onchange="onParamChanged()" />智能自适应</label>
+                <label><input type="radio" name="encMode" value="practical" onchange="onParamChanged()" />手动实用</label>
+                <label><input type="radio" name="encMode" value="ultimate" onchange="onParamChanged()" />极致分镜</label>
+              </div>
+            </div>
+
+            <div class="control-group">
+              <div class="control-label">
+                <span>画质与空间取舍</span>
+                <span class="muted" id="tierTarget">目标 VMAF ~94</span>
+              </div>
+              <div class="seg full">
+                <label><input type="radio" name="tier" value="archival" onchange="onParamChanged()" />收藏</label>
+                <label><input type="radio" name="tier" value="balanced" checked onchange="onParamChanged()" />均衡</label>
+                <label><input type="radio" name="tier" value="compact" onchange="onParamChanged()" />省空间</label>
+                <label><input type="radio" name="tier" value="extreme" onchange="onParamChanged()" />极限</label>
+              </div>
+            </div>
+
+            <div class="estimate-strip">
+              <div>
+                <div class="est-k">目标指标</div>
+                <div class="est-v" id="estMetric">XPSNR 39.5</div>
+              </div>
+              <div>
+                <div class="est-k">本机内存</div>
+                <div class="est-v" id="estRam">-</div>
+              </div>
+              <div>
+                <div class="est-k">已勾选任务</div>
+                <div class="est-v" id="estSelected">0 个</div>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel-section">
+            <div class="section-head">
+              <h2>常用减容选项</h2>
+            </div>
+
+            <div class="control-grid-2 control-group">
+              <div>
+                <div class="control-label"><span>输出容器</span></div>
+                <div class="seg full">
+                  <label><input type="radio" name="container" value="mp4" checked onchange="onParamChanged()" />MP4</label>
+                  <label><input type="radio" name="container" value="mkv" onchange="onParamChanged()" />MKV</label>
+                </div>
+              </div>
+              <div>
+                <div class="control-label"><span>分辨率上限</span></div>
+                <select class="select-box" id="resCap" onchange="onParamChanged()">
+                  <option value="orig" selected>保持原分辨率</option>
+                  <option value="1080">上限 1080p (不放大)</option>
+                  <option value="720">上限 720p (省约 45%)</option>
+                  <option value="540">上限 540p (手机省流)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="control-grid-2 control-group">
+              <div>
+                <div class="control-label"><span>帧率上限</span></div>
+                <select class="select-box" id="fpsCap" onchange="onParamChanged()">
+                  <option value="orig" selected>保持原帧率</option>
+                  <option value="60">上限 60 fps</option>
+                  <option value="30">上限 30 fps</option>
+                </select>
+              </div>
+              <div>
+                <div class="control-label"><span>音频码率</span></div>
+                <select class="select-box" id="audioSel" onchange="onParamChanged('audio')">
+                  <option value="auto" selected>自动按档位分档 (防升码)</option>
+                  <option value="128">Opus 128k (听觉透明)</option>
+                  <option value="96">Opus 96k (近透明)</option>
+                  <option value="64">Opus 64k (均衡省流)</option>
+                  <option value="48">Opus 48k (手机省流)</option>
+                  <option value="0">静音剥离 (-an)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="switch-row">
+              <label for="swCrop">自动检测并裁切黑边 (≥ 5% 面积)</label>
+              <input type="checkbox" id="swCrop" checked onchange="onParamChanged()" />
+            </div>
+            <div class="switch-row">
+              <label for="swVerify">压制完成后计算全片 VMAF 验收</label>
+              <input type="checkbox" id="swVerify" onchange="onParamChanged()" />
+            </div>
+            <div class="switch-row">
+              <label for="swReplace">验收通过后替换原文件 (默认保留原片)</label>
+              <input type="checkbox" id="swReplace" onchange="onParamChanged()" />
+            </div>
+          </section>
+
+          <section class="panel-section">
+            <details class="expert-drawer">
+              <summary>
+                <span>专家编码旋钮 (Layer 4 手动覆盖)</span>
+                <span class="chev">▾</span>
+              </summary>
+              <div class="expert-body">
+                <div class="switch-row" style="padding-top: 0;">
+                  <label for="swManualCrf">手动锁定 CRF (跳过自动二分搜索)</label>
+                  <input type="checkbox" id="swManualCrf" onchange="onParamChanged('crf')" />
+                </div>
+
+                <div class="control-group" style="margin-top: 12px;">
+                  <div class="control-label">
+                    <span>SVT-AV1 CRF</span>
+                    <span id="crfReadout">32</span>
+                  </div>
+                  <input type="range" id="crfSlider" min="18" max="50" value="32" disabled oninput="document.getElementById('crfReadout').textContent=this.value" onchange="onParamChanged('crf')" />
+                </div>
+
+                <div class="control-grid-2 control-group">
+                  <div>
+                    <div class="control-label"><span>Preset 努力度</span></div>
+                    <select class="select-box" id="presetSel" onchange="onParamChanged('preset')">
+                      <option value="auto" selected>按档位自动</option>
+                      <option value="3">Preset 3 (极慢高压缩)</option>
+                      <option value="4">Preset 4 (推荐主力)</option>
+                      <option value="5">Preset 5 (较快)</option>
+                      <option value="6">Preset 6 (高速批量)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <div class="control-label"><span>搜 CRF 指标</span></div>
+                    <select class="select-box" id="metricSel" onchange="onParamChanged()">
+                      <option value="xpsnr" selected>XPSNR (快 4 倍)</option>
+                      <option value="vmaf">VMAF (最贴近人眼)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="switch-row">
+                  <label for="swForce">强制重压 (不跳过已压缩的低码 AV1/HEVC)</label>
+                  <input type="checkbox" id="swForce" onchange="onParamChanged()" />
+                </div>
+              </div>
+            </details>
+          </section>
+        </aside>
+      </div>
+    </div>
+
+    <!-- VIEW 2: DOCTOR -->
+    <div id="view-doctor" class="view-panel">
+      <div class="panel">
+        <section class="panel-section">
+          <div class="section-head">
+            <h1>本机编码与体检环境自检</h1>
+            <span class="muted" id="doctorSummary">正在检测本机组件...</span>
+          </div>
+          <div class="table-scroll no-max">
+            <table>
+              <thead>
+                <tr>
+                  <th>组件</th>
+                  <th>版本 / 路径</th>
+                  <th>状态</th>
+                  <th>用途与本机适配策略</th>
+                </tr>
+              </thead>
+              <tbody id="doctorBody">
+                <tr><td colspan="4" class="empty-state">加载中...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    let state = { tasks: [], is_running: false, ram_gb: null, scan_path: "" };
+    let selectedId = null;
+    let checkedIds = new Set();
+    let previewTimer = null;
+    let ws = null;
+
+    function showError(msg) {
+      const el = document.getElementById("errBanner");
+      if (!msg) {
+        el.textContent = "";
+        el.classList.remove("show");
+      } else {
+        el.textContent = msg;
+        el.classList.add("show");
+      }
+    }
+
+    function formatDuration(sec) {
+      if (!sec || sec <= 0) return "-";
+      const m = Math.floor(sec / 60);
+      const s = Math.floor(sec % 60);
+      return m > 0 ? (m + " 分 " + String(s).padStart(2, "0") + " 秒") : (s + " 秒");
+    }
+
+    function switchMainView(view) {
+      document.querySelectorAll(".view-panel").forEach(el => el.classList.remove("active"));
+      document.getElementById("view-" + view).classList.add("active");
+      if (view === "doctor") loadDoctor();
+    }
+
+    function switchSubTab(evt, id) {
+      document.querySelectorAll(".tab-link").forEach(el => el.classList.remove("active"));
+      document.querySelectorAll(".sub-panel").forEach(el => el.classList.remove("active"));
+      evt.currentTarget.classList.add("active");
+      document.getElementById(id).classList.add("active");
+    }
+
+    function collectConfigPayload() {
+      const mode = document.querySelector('input[name="encMode"]:checked').value;
+      const tier = document.querySelector('input[name="tier"]:checked').value;
+      const container = document.querySelector('input[name="container"]:checked').value;
+      const maxRes = document.getElementById("resCap").value;
+      const maxFps = document.getElementById("fpsCap").value;
+      const audioVal = document.getElementById("audioSel").value;
+      const presetVal = document.getElementById("presetSel").value;
+      const metric = document.getElementById("metricSel").value;
+      const manualCrf = document.getElementById("swManualCrf").checked;
+      const crfVal = parseInt(document.getElementById("crfSlider").value, 10);
+
+      document.getElementById("crfSlider").disabled = !manualCrf;
+
+      const overrides = [];
+      if (manualCrf || mode === "practical") overrides.push("crf");
+      if (audioVal !== "auto") overrides.push("audio_bitrate_kbps");
+      if (presetVal !== "auto") overrides.push("preset");
+
+      const config = {
+        mode: mode,
+        quality_tier: tier,
+        container: container,
+        max_resolution: maxRes,
+        max_fps: maxFps,
+        search_metric: metric,
+        auto_crop: document.getElementById("swCrop").checked,
+        verify_vmaf: document.getElementById("swVerify").checked,
+        replace_original: document.getElementById("swReplace").checked,
+        force: document.getElementById("swForce").checked,
+        crf: crfVal,
+        preset: presetVal === "auto" ? 4 : parseInt(presetVal, 10),
+        audio_bitrate_kbps: audioVal === "auto" ? 96 : parseInt(audioVal, 10),
+      };
+
+      const modeHints = { auto: "7 步自动决策", practical: "单遍固定 CRF", ultimate: "Av1an 分镜寻优" };
+      const tierHints = {
+        archival: { v: "目标 VMAF ~95", x: "41.0 dB" },
+        balanced: { v: "目标 VMAF ~94", x: "39.5 dB" },
+        compact:  { v: "目标 VMAF ~92", x: "37.5 dB" },
+        extreme:  { v: "目标 VMAF ~89", x: "35.5 dB" },
+      };
+      document.getElementById("modeHint").textContent = modeHints[mode];
+      document.getElementById("tierTarget").textContent = tierHints[tier].v;
+      document.getElementById("estMetric").textContent =
+        metric === "xpsnr" ? ("XPSNR " + tierHints[tier].x) : tierHints[tier].v.replace("目标 ", "");
+
+      return { config, overrides };
+    }
+
+    function onParamChanged() {
+      collectConfigPayload();
+      if (!selectedId || state.is_running) return;
+      clearTimeout(previewTimer);
+      previewTimer = setTimeout(() => requestPreview(selectedId, false), 180);
+    }
+
+    async function pickPath(kind) {
+      showError("");
+      const btnId = kind === "folder" ? "pickFolderBtn" : "pickFileBtn";
+      const btn = document.getElementById(btnId);
+      const origText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "等待选择...";
+      try {
+        const currentPath = document.getElementById("pathInput").value.trim();
+        const res = await fetch("/api/pick", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ kind, initial_path: currentPath || null }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "打开选择器失败");
+        if (data.path) {
+          document.getElementById("pathInput").value = data.path;
+          await scanPath();
+        }
+      } catch (e) {
+        showError(e.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
+    }
+
+    async function scanPath() {
+      showError("");
+      const pathVal = document.getElementById("pathInput").value.trim();
+      if (!pathVal) {
+        showError("请输入有效的视频文件或目录路径");
+        return;
+      }
+      const btn = document.getElementById("scanBtn");
+      btn.disabled = true;
+      btn.textContent = "扫描中...";
+      try {
+        const res = await fetch("/api/scan", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path: pathVal, recursive: true }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "扫描失败");
+        applySnapshot(data, true);
+        if (state.tasks.length > 0) {
+          const firstRunnable = state.tasks.find(t => !t.skip_recommended) || state.tasks[0];
+          selectTask(firstRunnable.id, true);
+        }
+      } catch (e) {
+        showError(e.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "扫描";
+      }
+    }
+
+    function applySnapshot(snap, resetChecks = false) {
+      state = snap;
+      if (snap.scan_path) {
+        document.getElementById("pathInput").value = snap.scan_path;
+      } else if (snap.default_scan_path && !document.getElementById("pathInput").value) {
+        document.getElementById("pathInput").value = snap.default_scan_path;
+      }
+      if (snap.ram_gb) document.getElementById("estRam").textContent = snap.ram_gb + " GB";
+
+      if (resetChecks) {
+        checkedIds = new Set(snap.tasks.filter(t => !t.skip_recommended).map(t => t.id));
+      } else {
+        const valid = new Set(snap.tasks.map(t => t.id));
+        checkedIds = new Set([...checkedIds].filter(id => valid.has(id)));
+      }
+
+      if (selectedId && !snap.tasks.some(t => t.id === selectedId)) {
+        selectedId = snap.tasks.length > 0 ? snap.tasks[0].id : null;
+      }
+
+      renderRunButton();
+      renderQueue();
+      renderActiveTask();
+    }
+
+    function updateTaskInState(taskData) {
+      const idx = state.tasks.findIndex(t => t.id === taskData.id);
+      if (idx >= 0) state.tasks[idx] = taskData;
+      renderQueue();
+      if (selectedId === taskData.id) renderActiveTask();
+    }
+
+    function toggleAllChecks(checked) {
+      if (checked) {
+        checkedIds = new Set(state.tasks.map(t => t.id));
+      } else {
+        checkedIds.clear();
+      }
+      renderQueue();
+    }
+
+    function toggleRowCheck(id, evt) {
+      evt.stopPropagation();
+      if (evt.target.checked) checkedIds.add(id);
+      else checkedIds.delete(id);
+      document.getElementById("estSelected").textContent = checkedIds.size + " 个";
+    }
+
+    function renderRunButton() {
+      const btn = document.getElementById("runBtn");
+      if (state.is_running) {
+        btn.textContent = "停止压缩任务";
+        btn.classList.add("danger");
+      } else {
+        btn.textContent = "开始自适应压缩";
+        btn.classList.remove("danger");
+      }
+    }
+
+    function statusBadge(t) {
+      const map = {
+        queued: ["st-skip", "待压制"],
+        running: ["st-run", "处理中 " + Math.round(t.progress_pct) + "%"],
+        completed: ["st-ok", "已完成 (-" + (t.reduction_pct || 0) + "%)"],
+        skipped: ["st-skip", "已跳过"],
+        failed: ["st-err", "失败"],
+        cancelled: ["st-warn", "已停止"],
+      };
+      const [cls, label] = map[t.status] || ["st-skip", t.status];
+      return '<span class="st ' + cls + '">' + label + "</span>";
+    }
+
+    function renderQueue() {
+      const tbody = document.getElementById("queueBody");
+      document.getElementById("estSelected").textContent = checkedIds.size + " 个";
+
+      if (!state.tasks.length) {
+        document.getElementById("queueSummary").textContent = "未扫描到视频文件";
+        tbody.innerHTML = '<tr><td colspan="7" class="empty-state">请输入路径并点击「扫描」加载本地视频</td></tr>';
+        return;
+      }
+
+      const totalMb = state.tasks.reduce((acc, t) => acc + t.size_mb, 0);
+      const runnable = state.tasks.filter(t => t.status !== "skipped").length;
+      document.getElementById("queueSummary").textContent =
+        "共 " + state.tasks.length + " 个文件 (" + totalMb.toFixed(1) + " MB) · 待处理 " + runnable + " 个";
+
+      tbody.innerHTML = state.tasks.map(t => {
+        const sel = t.id === selectedId ? " selected" : "";
+        const chk = checkedIds.has(t.id) ? " checked" : "";
+        const compStr = t.compressed_mb != null ? (t.compressed_mb.toFixed(1) + " MB") : "-";
+        const vmafStr = t.vmaf_score != null ? t.vmaf_score.toFixed(2) : "-";
+        return (
+          '<tr class="' + sel + '" onclick="selectTask(\'' + t.id + '\', true)">' +
+          '<td><input type="checkbox"' + chk + ' onclick="toggleRowCheck(\'' + t.id + '\', event)" aria-label="选择 ' + t.name + '" /></td>' +
+          '<td><div class="file-name">' + escapeHtml(t.name) + '</div><div class="file-meta">' + formatDuration(t.duration) + (t.is_hw_bloated ? " · 剪映硬编 Hw=1" : "") + "</div></td>" +
+          '<td class="nowrap">' + t.width + "×" + t.height + " · " + t.video_codec.toUpperCase() + " " + Math.round(t.video_bitrate_kbps) + "k</td>" +
+          '<td class="num">' + t.size_mb.toFixed(1) + " MB</td>" +
+          '<td class="num">' + compStr + "</td>" +
+          '<td class="num">' + vmafStr + "</td>" +
+          "<td>" + statusBadge(t) + "</td>" +
+          "</tr>"
+        );
+      }).join("");
+    }
+
+    async function selectTask(id, triggerPreview = false) {
+      selectedId = id;
+      renderQueue();
+      renderActiveTask();
+      if (triggerPreview && !state.is_running) {
+        await requestPreview(id, true);
+      }
+    }
+
+    async function requestPreview(videoId, runTriage) {
+      const { config, overrides } = collectConfigPayload();
+      const task = state.tasks.find(t => t.id === videoId);
+      if (task && !task.triage && runTriage && !task.skip_recommended) {
+        document.getElementById("progressLabel").textContent = "正在运行第 2 步轻量体检 (YDIF / 黑边 / Wavelet-MAD 噪点 σ)...";
+      }
+      try {
+        const res = await fetch("/api/preview", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ video_id: videoId, config, overrides, run_triage: runTriage }),
+        });
+        const data = await res.json();
+        if (res.ok) updateTaskInState(data);
+      } catch (_e) {
+        // Keep UI responsive
+      }
+    }
+
+    function renderActiveTask() {
+      const t = state.tasks.find(item => item.id === selectedId);
+      if (!t) return;
+
+      document.getElementById("activeTitle").textContent = "执行过程观测：" + t.name;
+      document.getElementById("activeParadigm").textContent = t.paradigm_reason || (t.skip_recommended ? t.skip_reason : "就绪");
+      document.getElementById("progressLabel").textContent = t.status_text;
+      document.getElementById("progressPct").textContent = Math.round(t.progress_pct) + "%";
+      document.getElementById("progressBar").style.width = t.progress_pct + "%";
+
+      const nodes = document.querySelectorAll("#pipelineRail .step-node");
+      (t.step_states || []).forEach((st, idx) => {
+        if (!nodes[idx]) return;
+        nodes[idx].className = "step-node" + (st.state !== "pending" && st.state !== "skipped" ? " " + st.state : "");
+        nodes[idx].querySelector(".step-sub").textContent = st.sub;
+      });
+
+      document.getElementById("mYdif").textContent = t.triage ? t.triage.ydif_mean.toFixed(2) : "-";
+      document.getElementById("mSigma").textContent = t.triage ? t.triage.noise_sigma.toFixed(2) : "-";
+      document.getElementById("mCrf").textContent =
+        t.effective_crf != null
+          ? ("CRF " + t.effective_crf + " · " + (t.effective_audio_kbps === 0 ? "静音" : (t.effective_audio_kbps || 96) + "k"))
+          : "-";
+      document.getElementById("mSave").textContent =
+        t.compressed_mb != null
+          ? ("-" + t.reduction_pct + "% (" + t.compressed_mb.toFixed(1) + " MB)")
+          : (t.skip_recommended ? "自动跳过" : "待压制");
+
+      // DecisionTrace table
+      const ownerMap = {
+        encoder_native: ["st-ok", "编码器原生"],
+        vcomp_table: ["st-run", "自研策略表"],
+        vcomp_heuristic: ["st-run", "自研启发式"],
+        user_override: ["st-warn", "用户覆盖"],
+      };
+      const traceBody = document.getElementById("traceBody");
+      if (t.traces && t.traces.length) {
+        traceBody.innerHTML = t.traces.map(tr => {
+          const [cls, lbl] = ownerMap[tr.owner] || ["st-skip", tr.owner];
+          return (
+            "<tr>" +
+            "<td>" + escapeHtml(tr.knob) + "</td>" +
+            "<td>" + escapeHtml(tr.value) + "</td>" +
+            '<td><span class="st ' + cls + '">' + lbl + "</span></td>" +
+            '<td class="nowrap">' + escapeHtml(tr.layer) + "</td>" +
+            "<td>" + escapeHtml(tr.reason) + "</td>" +
+            "</tr>"
+          );
+        }).join("");
+      } else {
+        traceBody.innerHTML = '<tr><td colspan="5" class="empty-state">' + (t.skip_recommended ? escapeHtml(t.skip_reason) : "暂无决策记录") + "</td></tr>";
+      }
+
+      // Probe curve SVG
+      renderProbeCurve(t);
+
+      // Command & logs
+      document.getElementById("cmdPreview").textContent = t.command_preview || "尚未生成 FFmpeg 命令";
+      const logEl = document.getElementById("logPreview");
+      if (t.logs && t.logs.length) {
+        logEl.style.display = "block";
+        logEl.textContent = t.logs.join("\n");
+        logEl.scrollTop = logEl.scrollHeight;
+      } else {
+        logEl.style.display = "none";
+      }
+    }
+
+    function renderProbeCurve(t) {
+      const box = document.getElementById("curveContainer");
+      if (!t.probes || t.probes.length === 0) {
+        box.className = "empty-state";
+        box.innerHTML = t.paradigm === "A_heuristic"
+          ? "当前视频为短片 (&lt; 5 分钟)，已走范式 A 直接确定 CRF，无需抽样搜索"
+          : "中长片 (≥ 5 分钟) 运行第 5 步抽样搜 CRF 时，此处会实时绘制收敛曲线";
+        return;
+      }
+      box.className = "";
+      const pts = [...t.probes].sort((a, b) => a.crf - b.crf);
+      const minCrf = Math.min(...pts.map(p => p.crf)) - 2;
+      const maxCrf = Math.max(...pts.map(p => p.crf)) + 2;
+      const maxMb = Math.max(...pts.map(p => p.est_full_mb), 10) * 1.15;
+
+      const xOf = crf => 70 + ((crf - minCrf) / Math.max(1, maxCrf - minCrf)) * 600;
+      const yOf = mb => 176 - (mb / maxMb) * 140;
+
+      const poly = pts.map(p => xOf(p.crf).toFixed(1) + "," + yOf(p.est_full_mb).toFixed(1)).join(" ");
+      const dots = pts.map(p => {
+        const cx = xOf(p.crf).toFixed(1);
+        const cy = yOf(p.est_full_mb).toFixed(1);
+        const isBest = p.crf === t.effective_crf;
+        const fill = isBest ? "#047857" : "#1d4ed8";
+        const r = isBest ? 7 : 5;
+        return (
+          '<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="' + fill + '" stroke="#fff" stroke-width="2"/>' +
+          '<text x="' + cx + '" y="' + (parseFloat(cy) - 12).toFixed(1) + '" text-anchor="middle" fill="' + fill + '" font-size="12" font-weight="' + (isBest ? 700 : 500) + '">' +
+          "CRF " + p.crf + " (" + p.est_full_mb.toFixed(1) + "M · " + p.score.toFixed(1) + ")</text>"
+        );
+      }).join("");
+
+      box.innerHTML =
+        '<svg class="chart" viewBox="0 0 720 210" xmlns="http://www.w3.org/2000/svg">' +
+        '<line x1="60" y1="20" x2="60" y2="176" stroke="#cbd5e1" stroke-width="1.2"/>' +
+        '<line x1="60" y1="176" x2="690" y2="176" stroke="#cbd5e1" stroke-width="1.2"/>' +
+        '<polyline fill="none" stroke="#1d4ed8" stroke-width="2.2" points="' + poly + '"/>' +
+        dots +
+        "</svg>";
+    }
+
+    async function toggleRun() {
+      showError("");
+      if (state.is_running) {
+        await fetch("/api/stop", { method: "POST" });
+        return;
+      }
+      const ids = [...checkedIds];
+      if (!ids.length) {
+        showError("请先扫描并至少勾选 1 个视频");
+        return;
+      }
+      const { config, overrides } = collectConfigPayload();
+      try {
+        const res = await fetch("/api/start", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ config, overrides, video_ids: ids }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "启动失败");
+        applySnapshot(data, false);
+      } catch (e) {
+        showError(e.message);
+      }
+    }
+
+    async function loadDoctor() {
+      try {
+        const res = await fetch("/api/doctor");
+        const data = await res.json();
+        const ramStr = data.ram_gb ? (data.ram_gb + " GB 统一内存") : "";
+        document.getElementById("doctorSummary").textContent =
+          data.cpu_cores + " 核 CPU" + (ramStr ? " · " + ramStr : "") + " · " +
+          (data.all_ok ? "全部 " + data.items.length + " 组核心组件就绪" : "存在缺失组件");
+        document.getElementById("doctorBody").innerHTML = data.items.map(it => (
+          "<tr>" +
+          "<td><strong>" + escapeHtml(it.name) + "</strong></td>" +
+          "<td>" + escapeHtml(it.detail) + "</td>" +
+          '<td><span class="st ' + (it.ok ? "st-ok" : "st-err") + '">' + (it.ok ? "可用" : "缺失") + "</span></td>" +
+          "<td>" + escapeHtml(it.purpose) + "</td>" +
+          "</tr>"
+        )).join("");
+      } catch (e) {
+        showError("加载环境自检失败: " + e.message);
+      }
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function connectWebSocket() {
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      ws = new WebSocket(proto + "//" + location.host + "/ws");
+      ws.onmessage = evt => {
+        const msg = JSON.parse(evt.data);
+        if (msg.type === "snapshot") applySnapshot(msg.payload, false);
+        else if (msg.type === "task_update") updateTaskInState(msg.payload);
+      };
+      ws.onclose = () => setTimeout(connectWebSocket, 2000);
+    }
+
+    async function init() {
+      collectConfigPayload();
+      connectWebSocket();
+      try {
+        const res = await fetch("/api/state");
+        const snap = await res.json();
+        applySnapshot(snap, true);
+      } catch (_e) {}
+    }
+
+    init();
+  </script>
+</body>
+</html>

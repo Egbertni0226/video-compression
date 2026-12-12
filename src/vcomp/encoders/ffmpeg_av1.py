@@ -26,7 +26,7 @@ def build_ffmpeg_command(
 ) -> list[str]:
     """Construct the FFmpeg command for practical SVT-AV1 10-bit encoding."""
     svtav1_params = format_ffmpeg_svtav1_params(build_svtav1_params(config, fps=info.fps))
-    vf_args = build_video_filter_args(config)
+    vf_args = build_video_filter_args(config, info=info)
     audio_args = build_audio_args(info, config)
 
     cmd = [

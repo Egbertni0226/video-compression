@@ -1,0 +1,186 @@
+"""FastAPI + WebSocket application for vcomp Studio."""
+
+from __future__ import annotations
+
+import asyncio
+import subprocess
+import sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Literal
+
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
+
+from vcomp.config import VcompConfig, load_config
+from vcomp.web.manager import StudioManager
+
+STATIC_DIR = Path(__file__).parent / "static"
+
+
+class ScanRequest(BaseModel):
+    path: str
+    recursive: bool = True
+
+
+class PickRequest(BaseModel):
+    kind: Literal["folder", "file"] = "folder"
+    initial_path: str | None = None
+
+
+def _pick_native_path(kind: Literal["folder", "file"], initial_path: str | None) -> str | None:
+    """Open native OS file/folder picker (macOS Finder via osascript, fallback to tkinter)."""
+    start_dir: Path | None = None
+    if initial_path:
+        p = Path(initial_path).expanduser()
+        if p.is_file():
+            start_dir = p.parent
+        elif p.is_dir():
+            start_dir = p
+
+    if sys.platform == "darwin":
+        if kind == "folder":
+            prompt = "选择待压缩的视频文件夹"
+            cmd_expr = f'choose folder with prompt "{prompt}"'
+        else:
+            prompt = "选择待压缩的视频文件"
+            cmd_expr = f'choose file with prompt "{prompt}"'
+        if start_dir is not None:
+            safe_dir = str(start_dir).replace("\\", "\\\\").replace('"', '\\"')
+            cmd_expr += f' default location POSIX file "{safe_dir}"'
+        script = f'POSIX path of ({cmd_expr})'
+        res = subprocess.run(
+            ["osascript", "-e", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            # User cancelled (AppleScript error -128) or dialog dismissed
+            return None
+        chosen = res.stdout.strip()
+        return chosen.rstrip("/") if len(chosen) > 1 else chosen
+
+    # Fallback for Windows / Linux
+    import tkinter as tk
+    from tkinter import filedialog
+
+    root = tk.Tk()
+    root.withdraw()
+    root.attributes("-topmost", True)
+    try:
+        if kind == "folder":
+            chosen = filedialog.askdirectory(initialdir=str(start_dir) if start_dir else None)
+        else:
+            chosen = filedialog.askopenfilename(initialdir=str(start_dir) if start_dir else None)
+        return str(Path(chosen)) if chosen else None
+    finally:
+        root.destroy()
+
+
+class PreviewRequest(BaseModel):
+    video_id: str
+    config: VcompConfig = Field(default_factory=VcompConfig)
+    overrides: list[str] = Field(default_factory=list)
+    run_triage: bool = True
+
+
+class StartRequest(BaseModel):
+    config: VcompConfig = Field(default_factory=VcompConfig)
+    overrides: list[str] = Field(default_factory=list)
+    video_ids: list[str] | None = None
+
+
+def create_app(manager: StudioManager | None = None) -> FastAPI:
+    studio = manager or StudioManager()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        studio.attach_loop(asyncio.get_running_loop())
+        yield
+
+    app = FastAPI(title="vcomp Studio", version="0.1.0", lifespan=lifespan)
+    app.state.studio = studio
+
+    @app.get("/", response_class=HTMLResponse)
+    async def index() -> HTMLResponse:
+        html_path = STATIC_DIR / "index.html"
+        if not html_path.exists():
+            raise HTTPException(status_code=500, detail="Frontend index.html missing")
+        return HTMLResponse(html_path.read_text(encoding="utf-8"))
+
+    @app.get("/api/state")
+    async def get_state() -> dict[str, Any]:
+        snap = studio.get_snapshot()
+        snap["default_config"] = load_config().model_dump()
+        tg_dir = Path.home() / "Downloads" / "TG_download"
+        dl_dir = Path.home() / "Downloads"
+        default_dir = tg_dir if tg_dir.exists() else (dl_dir if dl_dir.exists() else Path.home())
+        snap["default_scan_path"] = str(default_dir)
+        return snap
+
+    @app.post("/api/scan")
+    async def scan_path(req: ScanRequest) -> dict[str, Any]:
+        try:
+            return await asyncio.to_thread(studio.scan, req.path, req.recursive)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/pick")
+    async def pick_path(req: PickRequest) -> dict[str, Any]:
+        try:
+            chosen = await asyncio.to_thread(_pick_native_path, req.kind, req.initial_path)
+            return {"path": chosen, "cancelled": chosen is None}
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"无法打开系统选择器: {exc}") from exc
+
+    @app.post("/api/preview")
+    async def preview_video(req: PreviewRequest) -> dict[str, Any]:
+        try:
+            return await asyncio.to_thread(
+                studio.preview,
+                req.video_id,
+                req.config,
+                set(req.overrides),
+                req.run_triage,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/start")
+    async def start_compression(req: StartRequest) -> dict[str, Any]:
+        try:
+            return studio.start(req.config, set(req.overrides), req.video_ids)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/stop")
+    async def stop_compression() -> dict[str, Any]:
+        return studio.stop()
+
+    @app.get("/api/doctor")
+    async def get_doctor() -> dict[str, Any]:
+        return await asyncio.to_thread(studio.doctor)
+
+    @app.websocket("/ws")
+    async def websocket_endpoint(ws: WebSocket) -> None:
+        await ws.accept()
+        q = studio.subscribe()
+        try:
+            await ws.send_json({"type": "snapshot", "payload": studio.get_snapshot()})
+            while True:
+                msg = await q.get()
+                await ws.send_json(msg)
+        except WebSocketDisconnect:
+            pass
+        finally:
+            studio.unsubscribe(q)
+
+    return app

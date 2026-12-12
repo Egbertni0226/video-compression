@@ -128,11 +128,19 @@ class VcompConfig(BaseModel):
         default=None,
         description="Optional FFmpeg crop expression (e.g. '1920:800:0:140')",
     )
+    max_resolution: Literal["orig", "1080", "720", "540"] = Field(
+        default="orig",
+        description="Maximum short-edge resolution cap without upscaling: orig, 1080, 720, 540",
+    )
+    max_fps: Literal["orig", "60", "30"] = Field(
+        default="orig",
+        description="Maximum frame rate cap without upsampling: orig, 60, 30",
+    )
     audio_bitrate_kbps: int = Field(
         default=96,
-        ge=24,
+        ge=0,
         le=320,
-        description="Opus audio target bitrate in kbps",
+        description="Opus audio target bitrate in kbps (0 = mute / strip audio)",
     )
     audio_mono_voip: bool = Field(
         default=False,

@@ -1,0 +1,1215 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>vcomp Studio — 自适应视频压缩工作台</title>
+  <style>
+    :root {
+      --bg: #f5f6f8;
+      --surface: #ffffff;
+      --surface-subtle: #eef1f6;
+      --border: #dfe4ec;
+      --border-strong: #c7d0de;
+      --text: #111827;
+      --text-muted: #4b5563;
+      --accent: #1d4ed8;
+      --accent-hover: #1e40af;
+      --accent-soft: #eff4ff;
+      --ok: #047857;
+      --ok-soft: #ecfdf5;
+      --warn: #b45309;
+      --warn-soft: #fffbeb;
+      --err: #be123c;
+      --err-soft: #fff1f2;
+
+      /* Strict 3-size body scale */
+      --text-heading: 1.125rem; /* 18px */
+      --text-body: 0.875rem;    /* 14px */
+      --text-sm: 0.8125rem;     /* 13px */
+
+      --radius: 10px;
+      --radius-sm: 7px;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: var(--text-body);
+      line-height: 1.55;
+      font-variant-numeric: tabular-nums;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Single-line Studio Topbar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 0 24px;
+      height: 58px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .wordmark {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 1.0625rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text);
+      white-space: nowrap;
+    }
+    .wordmark-mark {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      background: var(--text);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-size: 13px;
+      font-weight: 800;
+    }
+
+    /* Segmented Controls (non-button selection) */
+    .seg {
+      display: inline-flex;
+      background: var(--surface-subtle);
+      padding: 3px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+    }
+    .seg label {
+      position: relative;
+      cursor: pointer;
+      padding: 5px 13px;
+      font-size: var(--text-sm);
+      font-weight: 500;
+      color: var(--text-muted);
+      border-radius: 6px;
+      white-space: nowrap;
+      transition: color 160ms var(--ease), background-color 160ms var(--ease);
+    }
+    .seg input {
+      position: absolute;
+      opacity: 0;
+      pointer-events: none;
+    }
+    .seg label:has(input:checked) {
+      background: var(--surface);
+      color: var(--text);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(17, 24, 39, 0.08);
+    }
+    .seg.full { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; width: 100%; }
+    .seg.full label { text-align: center; padding: 6px 8px; }
+
+    /* Single Primary CTA */
+    .btn-primary {
+      appearance: none;
+      border: 0;
+      background: var(--accent);
+      color: #fff;
+      font-family: inherit;
+      font-size: var(--text-body);
+      font-weight: 600;
+      padding: 8px 18px;
+      border-radius: 8px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 160ms var(--ease), transform 140ms var(--ease);
+    }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-primary:active { transform: translateY(1px); }
+
+    /* Main Workspace Shell */
+    .workspace {
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 20px 24px 48px;
+    }
+    .view-panel { display: none; }
+    .view-panel.active { display: block; }
+
+    /* Two-column Studio Grid */
+    .studio-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.65fr) minmax(320px, 1fr);
+      gap: 20px;
+      align-items: start;
+    }
+    @media (max-width: 1024px) {
+      .studio-grid { grid-template-columns: 1fr; }
+    }
+
+    /* Flat Architectural Panels (no nested card cages) */
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      min-width: 0;
+    }
+    @media (max-width: 640px) {
+      .topbar-inner {
+        height: auto;
+        padding: 10px 14px;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+      .workspace { padding: 14px 14px 40px; }
+      .panel-section { padding: 16px; }
+      .section-head { flex-wrap: wrap; }
+      .control-grid-2 { grid-template-columns: 1fr; }
+      .tab-bar { overflow-x: auto; gap: 14px; }
+      .tab-link { white-space: nowrap; }
+    }
+    .panel-section {
+      padding: 20px 22px;
+      border-bottom: 1px solid var(--border);
+    }
+    .panel-section:last-child { border-bottom: 0; }
+
+    .section-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    h1, h2 {
+      font-size: var(--text-heading);
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text);
+    }
+    h3 {
+      font-size: var(--text-body);
+      font-weight: 600;
+      color: var(--text);
+    }
+    .muted { color: var(--text-muted); font-size: var(--text-sm); }
+
+    /* Path / Drop Input Row */
+    .source-bar {
+      display: flex;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .path-input {
+      flex: 1;
+      height: 38px;
+      padding: 0 12px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      color: var(--text);
+      font-family: inherit;
+      font-size: var(--text-body);
+      transition: border-color 160ms var(--ease);
+    }
+    .path-input:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+    .select-box {
+      height: 36px;
+      padding: 0 10px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      color: var(--text);
+      font-family: inherit;
+      font-size: var(--text-body);
+      width: 100%;
+    }
+
+    /* Queue Table */
+    .table-scroll { overflow-x: auto; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: var(--text-sm);
+    }
+    th, td {
+      padding: 10px 10px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+    }
+    th {
+      color: var(--text-muted);
+      font-weight: 600;
+      white-space: nowrap;
+      background: var(--bg);
+    }
+    tbody tr {
+      cursor: pointer;
+      transition: background-color 140ms var(--ease);
+    }
+    tbody tr:hover { background: var(--bg); }
+    tbody tr.selected { background: var(--accent-soft); }
+    tbody tr:last-child td { border-bottom: 0; }
+
+    .file-name { font-weight: 600; color: var(--text); }
+    .file-meta { color: var(--text-muted); font-size: var(--text-sm); }
+    .num { text-align: right; white-space: nowrap; }
+    .nowrap { white-space: nowrap; }
+
+    /* Semantic Status Cells (strictly inside tables) */
+    .st {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 5px;
+      font-weight: 600;
+      font-size: var(--text-sm);
+      white-space: nowrap;
+    }
+    .st-run { background: var(--accent-soft); color: var(--accent); }
+    .st-ok { background: var(--ok-soft); color: var(--ok); }
+    .st-skip { background: var(--surface-subtle); color: var(--text-muted); }
+    .st-warn { background: var(--warn-soft); color: var(--warn); }
+
+    /* 7-Step Pipeline Rail */
+    .pipeline-rail {
+      display: grid;
+      grid-template-columns: repeat(7, 1fr);
+      gap: 6px;
+      margin: 14px 0 16px;
+    }
+    @media (max-width: 760px) {
+      .pipeline-rail { grid-template-columns: repeat(2, 1fr); }
+    }
+    .step-node {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 9px;
+      background: var(--bg);
+      cursor: pointer;
+      transition: border-color 160ms var(--ease), background-color 160ms var(--ease);
+    }
+    .step-node:hover { border-color: var(--border-strong); }
+    .step-node.done {
+      background: var(--ok-soft);
+      border-color: rgba(4, 120, 87, 0.3);
+    }
+    .step-node.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+    }
+    .step-title {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--text);
+      margin-bottom: 2px;
+    }
+    .step-sub {
+      font-size: var(--text-sm);
+      color: var(--text-muted);
+    }
+    .step-node.done .step-sub { color: var(--ok); }
+    .step-node.active .step-sub { color: var(--accent); font-weight: 600; }
+
+    /* Active Progress Bar */
+    .progress-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 6px;
+      font-size: var(--text-sm);
+    }
+    .progress-track {
+      height: 8px;
+      background: var(--surface-subtle);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 64%;
+      background: var(--accent);
+      border-radius: 999px;
+      transition: width 220ms var(--ease);
+    }
+
+    /* Telemetry Strip (clean typographic grid, no boxes inside boxes) */
+    .metrics-row {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 16px;
+      padding: 14px 0;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      margin: 16px 0;
+    }
+    @media (max-width: 640px) { .metrics-row { grid-template-columns: repeat(2, 1fr); } }
+    .metric-label { font-size: var(--text-sm); color: var(--text-muted); }
+    .metric-value { font-size: var(--text-heading); font-weight: 700; color: var(--text); margin-top: 2px; }
+    .metric-value.ok { color: var(--ok); }
+    .metric-value.accent { color: var(--accent); }
+
+    /* Inspector Tabs */
+    .tab-bar {
+      display: flex;
+      gap: 20px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 14px;
+    }
+    .tab-link {
+      background: none;
+      border: 0;
+      border-bottom: 2px solid transparent;
+      padding: 8px 2px;
+      font-family: inherit;
+      font-size: var(--text-body);
+      font-weight: 500;
+      color: var(--text-muted);
+      cursor: pointer;
+      transition: color 160ms var(--ease), border-color 160ms var(--ease);
+    }
+    .tab-link.active {
+      color: var(--text);
+      font-weight: 600;
+      border-bottom-color: var(--accent);
+    }
+    .sub-panel { display: none; }
+    .sub-panel.active { display: block; }
+
+    /* Code / Log Terminal inside inspector */
+    .cmd-block {
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 14px 16px;
+      border-radius: var(--radius-sm);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.8125rem;
+      line-height: 1.65;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    /* Right Sidebar Controls */
+    .control-group {
+      margin-bottom: 16px;
+    }
+    .control-group:last-child { margin-bottom: 0; }
+    .control-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: var(--text-body);
+      font-weight: 600;
+      color: var(--text);
+      margin-bottom: 7px;
+    }
+    .control-grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+
+    /* Prediction Banner inside Inspector */
+    .estimate-strip {
+      background: var(--surface-subtle);
+      border-radius: var(--radius-sm);
+      padding: 12px 14px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-top: 14px;
+    }
+    .est-k { font-size: var(--text-sm); color: var(--text-muted); }
+    .est-v { font-size: var(--text-body); font-weight: 700; color: var(--text); margin-top: 2px; }
+
+    /* Slider */
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    /* Toggle Switch Row */
+    .switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .switch-row:last-child { border-bottom: 0; }
+    .switch-row label { font-size: var(--text-body); color: var(--text); cursor: pointer; }
+    .switch-row input[type="checkbox"] {
+      width: 16px;
+      height: 16px;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    /* Collapsible Level 3 Drawer */
+    details.expert-drawer summary {
+      list-style: none;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: var(--text-body);
+      font-weight: 600;
+      color: var(--text);
+    }
+    details.expert-drawer summary::-webkit-details-marker { display: none; }
+    details.expert-drawer[open] .chev { transform: rotate(180deg); }
+    .chev {
+      display: inline-block;
+      transition: transform 180ms var(--ease);
+      color: var(--text-muted);
+    }
+    .expert-body { margin-top: 14px; }
+
+    svg.chart { width: 100%; height: auto; display: block; }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; animation: none !important; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Compact Single-Line Topbar -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="wordmark">
+        <span class="wordmark-mark">V</span>
+        <span>vcomp Studio</span>
+      </div>
+
+      <div class="seg" role="tablist" aria-label="主视图切换">
+        <label><input type="radio" name="mainView" value="workbench" checked onchange="switchMainView('workbench')" />压缩工作台</label>
+        <label><input type="radio" name="mainView" value="doctor" onchange="switchMainView('doctor')" />本机环境自检</label>
+      </div>
+
+      <button class="btn-primary" id="runBtn" onclick="toggleSimulation()">开始自适应压缩</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+
+    <!-- VIEW 1: WORKBENCH -->
+    <div id="view-workbench" class="view-panel active">
+      <div class="studio-grid">
+
+        <!-- LEFT COLUMN: QUEUE + LIVE 7-STEP OBSERVABILITY -->
+        <div class="panel">
+
+          <!-- 1. Source Selector & Video Queue -->
+          <section class="panel-section">
+            <div class="section-head">
+              <h1>待压缩视频队列</h1>
+              <span class="muted">共 4 个文件 · 预计总计可释放 712 MB</span>
+            </div>
+
+            <div class="source-bar">
+              <input class="path-input" type="text" value="/Users/egbert/Downloads/TG_download" aria-label="视频文件或目录路径" />
+            </div>
+
+            <div class="table-scroll">
+              <table id="queueTable">
+                <thead>
+                  <tr>
+                    <th>文件</th>
+                    <th>源片规格</th>
+                    <th class="num">原体积</th>
+                    <th class="num">压制后</th>
+                    <th class="num">VMAF</th>
+                    <th>状态</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr class="selected" onclick="selectVideo(0, this)">
+                    <td>
+                      <div class="file-name">11月18日 (1).mp4</div>
+                      <div class="file-meta">11 分 44 秒 · 范式 B 抽样寻优</div>
+                    </td>
+                    <td>1080×1440 · HEVC 7.1M</td>
+                    <td class="num">614.9 MB</td>
+                    <td class="num">~126.9 MB</td>
+                    <td class="num">94.30</td>
+                    <td><span class="st st-run" id="row0-st">抽样搜 CRF</span></td>
+                  </tr>
+                  <tr onclick="selectVideo(1, this)">
+                    <td>
+                      <div class="file-name">qingchun (3).mp4</div>
+                      <div class="file-meta">3 分 00 秒 · 范式 A 规则直压</div>
+                    </td>
+                    <td>720×1280 · H.264 8.0M</td>
+                    <td class="num">176.5 MB</td>
+                    <td class="num">58.1 MB</td>
+                    <td class="num">94.62</td>
+                    <td><span class="st st-ok">已完成 (-67%)</span></td>
+                  </tr>
+                  <tr onclick="selectVideo(2, this)">
+                    <td>
+                      <div class="file-name">qiqi_x (3).mp4</div>
+                      <div class="file-meta">1 分 00 秒 · 范式 A 规则直压</div>
+                    </td>
+                    <td>768×1024 · H.264 9.0M</td>
+                    <td class="num">67.3 MB</td>
+                    <td class="num">9.5 MB</td>
+                    <td class="num">95.50</td>
+                    <td><span class="st st-ok">已完成 (-86%)</span></td>
+                  </tr>
+                  <tr onclick="selectVideo(3, this)">
+                    <td>
+                      <div class="file-name">美甲 li.mp4</div>
+                      <div class="file-meta">4 分 22 秒 · 低码 AV1 免重压</div>
+                    </td>
+                    <td>544×960 · AV1 151k</td>
+                    <td class="num">5.8 MB</td>
+                    <td class="num">-</td>
+                    <td class="num">-</td>
+                    <td><span class="st st-skip">已自动跳过</span></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- 2. Live 7-Step Execution Pipeline -->
+          <section class="panel-section">
+            <div class="section-head">
+              <h2 id="activeTitle">执行过程观测：11月18日 (1).mp4</h2>
+              <span class="muted" id="activeParadigm">范式 B · 抽样闭环二分搜 CRF</span>
+            </div>
+
+            <div class="progress-row">
+              <span id="progressLabel">正在执行第 5 步：探针 CRF 44 已收敛（VMAF 94.30），准备进入正式压制</span>
+              <strong id="progressPct">68%</strong>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill" id="progressBar" style="width: 68%;"></div>
+            </div>
+
+            <div class="pipeline-rail" id="pipelineRail">
+              <div class="step-node done">
+                <div class="step-title">1. 元数据快检</div>
+                <div class="step-sub">0.1s · 通过</div>
+              </div>
+              <div class="step-node done">
+                <div class="step-title">2. 轻量体检</div>
+                <div class="step-sub">2.7s · σ=0.0</div>
+              </div>
+              <div class="step-node done">
+                <div class="step-title">3. 四层锁参数</div>
+                <div class="step-sub">&lt;1ms · fgs=0</div>
+              </div>
+              <div class="step-node done">
+                <div class="step-title">4. 范式路由</div>
+                <div class="step-sub">命中范式 B</div>
+              </div>
+              <div class="step-node active">
+                <div class="step-title">5. 抽样搜 CRF</div>
+                <div class="step-sub">锁定 CRF 44</div>
+              </div>
+              <div class="step-node">
+                <div class="step-title">6. 正式压制</div>
+                <div class="step-sub">待执行</div>
+              </div>
+              <div class="step-node">
+                <div class="step-title">7. 验收落盘</div>
+                <div class="step-sub">待执行</div>
+              </div>
+            </div>
+
+            <div class="metrics-row">
+              <div>
+                <div class="metric-label">画面动态度 (YDIF)</div>
+                <div class="metric-value" id="mYdif">18.34</div>
+              </div>
+              <div>
+                <div class="metric-label">Wavelet-MAD 噪点 σ</div>
+                <div class="metric-value ok" id="mSigma">0.00</div>
+              </div>
+              <div>
+                <div class="metric-label">锁定 CRF / 音频</div>
+                <div class="metric-value accent" id="mCrf">CRF 44 · 96k</div>
+              </div>
+              <div>
+                <div class="metric-label">预计体积缩减</div>
+                <div class="metric-value ok" id="mSave">-79.4% (省 488 MB)</div>
+              </div>
+            </div>
+
+            <!-- Sub-Inspector Tabs -->
+            <div class="tab-bar">
+              <button class="tab-link active" onclick="switchSubTab(event, 'sub-trace')">决策追踪 (DecisionTrace)</button>
+              <button class="tab-link" onclick="switchSubTab(event, 'sub-curve')">抽样搜 CRF 曲线</button>
+              <button class="tab-link" onclick="switchSubTab(event, 'sub-cmd')">实时命令与日志</button>
+            </div>
+
+            <!-- Tab 1: DecisionTrace -->
+            <div id="sub-trace" class="sub-panel active">
+              <div class="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>参数项</th>
+                      <th>锁定值</th>
+                      <th>负责方</th>
+                      <th>层级</th>
+                      <th>依据说明</th>
+                    </tr>
+                  </thead>
+                  <tbody id="traceBody">
+                    <tr>
+                      <td>scm / aq-mode / scd / vb</td>
+                      <td>scm=2, aq=2, scd=1, vb=1</td>
+                      <td><span class="st st-ok">编码器原生</span></td>
+                      <td class="nowrap">Layer 1</td>
+                      <td>SVT-AV1 4.3 内部逐块自适应，无需外部重复计算</td>
+                    </tr>
+                    <tr>
+                      <td>pix_fmt / tune / preset</td>
+                      <td id="tr-preset">yuv420p10le, tune=0, preset=4</td>
+                      <td><span class="st st-run">自研策略表</span></td>
+                      <td class="nowrap">Layer 2</td>
+                      <td>均衡档策略表，10-bit 防暗部色带并额外省 5% 到 12% 码率</td>
+                    </tr>
+                    <tr>
+                      <td>film-grain / denoise</td>
+                      <td id="tr-fgs">film-grain=0, denoise=0</td>
+                      <td><span class="st st-run">自研启发式</span></td>
+                      <td class="nowrap">Layer 3</td>
+                      <td>实测 σ=0.00 &lt; 2.0，属干净数码源，关闭 FGS 提速 3.9 倍</td>
+                    </tr>
+                    <tr>
+                      <td>crop / screen_vfr</td>
+                      <td>不裁切，关闭 VFR</td>
+                      <td><span class="st st-run">自研启发式</span></td>
+                      <td class="nowrap">Layer 3</td>
+                      <td>多点 cropdetect 100% 满屏无黑边，重复帧占比约 3%</td>
+                    </tr>
+                    <tr>
+                      <td>audio</td>
+                      <td id="tr-audio">libopus 96k 立体声</td>
+                      <td><span class="st st-run">自研启发式</span></td>
+                      <td class="nowrap">Layer 3</td>
+                      <td>原片 192k AAC 占 16.9 MB，96k Opus 近透明且严禁升码</td>
+                    </tr>
+                    <tr id="tr-crf-row">
+                      <td>crf (核心画质旋钮)</td>
+                      <td id="tr-crf-val">CRF 44 (自动搜出)</td>
+                      <td><span class="st st-ok" id="tr-crf-owner">范式 B 闭环</span></td>
+                      <td class="nowrap" id="tr-crf-layer">Step 5</td>
+                      <td id="tr-crf-reason">3 段抽样实测 VMAF 94.30 / XPSNR 39.6 dB，精准达标</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Tab 2: CRF Search Curve -->
+            <div id="sub-curve" class="sub-panel">
+              <p class="muted" style="margin-bottom: 10px;">11月18日 (1).mp4 实测抽样探针收敛轨迹（横轴 CRF，纵轴外推全片体积 MB）</p>
+              <svg class="chart" viewBox="0 0 720 218" xmlns="http://www.w3.org/2000/svg">
+                <line x1="62" y1="22" x2="62" y2="178" stroke="#cbd5e1" stroke-width="1.2"/>
+                <line x1="62" y1="178" x2="695" y2="178" stroke="#cbd5e1" stroke-width="1.2"/>
+                <line x1="62" y1="58" x2="695" y2="58" stroke="#eef1f6" stroke-dasharray="4,3"/>
+                <line x1="62" y1="118" x2="695" y2="118" stroke="#eef1f6" stroke-dasharray="4,3"/>
+
+                <text x="54" y="62" text-anchor="end" fill="#4b5563" font-size="12">250M</text>
+                <text x="54" y="122" text-anchor="end" fill="#4b5563" font-size="12">150M</text>
+                <text x="54" y="182" text-anchor="end" fill="#4b5563" font-size="12">50M</text>
+
+                <polyline fill="none" stroke="#1d4ed8" stroke-width="2.4"
+                  points="136,68 250,90 368,107 518,132 632,145"/>
+
+                <circle cx="136" cy="68" r="5" fill="#64748b"/>
+                <text x="136" y="48" text-anchor="middle" fill="#4b5563" font-size="12">CRF 30 (233.6M · 97.7)</text>
+
+                <circle cx="250" cy="90" r="5" fill="#64748b"/>
+                <text x="250" y="75" text-anchor="middle" fill="#4b5563" font-size="12">CRF 34 (196.5M)</text>
+
+                <circle cx="368" cy="107" r="5" fill="#64748b"/>
+                <text x="368" y="92" text-anchor="middle" fill="#4b5563" font-size="12">CRF 38 (167.8M · 96.2)</text>
+
+                <circle cx="518" cy="132" r="7.5" fill="#047857" stroke="#ffffff" stroke-width="2"/>
+                <text x="530" y="112" text-anchor="middle" fill="#047857" font-size="12.5" font-weight="700">锁定 CRF 44 (126.9M · VMAF 94.3)</text>
+
+                <circle cx="632" cy="145" r="5" fill="#be123c"/>
+                <text x="632" y="166" text-anchor="middle" fill="#be123c" font-size="12">CRF 48 (105.8M · 92.7)</text>
+
+                <text x="136" y="200" text-anchor="middle" fill="#4b5563" font-size="12">CRF 30</text>
+                <text x="368" y="200" text-anchor="middle" fill="#4b5563" font-size="12">CRF 38</text>
+                <text x="518" y="200" text-anchor="middle" fill="#047857" font-size="12" font-weight="700">CRF 44</text>
+                <text x="632" y="200" text-anchor="middle" fill="#4b5563" font-size="12">CRF 48</text>
+              </svg>
+            </div>
+
+            <!-- Tab 3: Live Command & Log -->
+            <div id="sub-cmd" class="sub-panel">
+              <div class="cmd-block" id="cmdPreview">ffmpeg -y -i "11月18日 (1).mp4" \
+  -map 0:v:0 -map 0:a:0? \
+  -c:v libsvtav1 -pix_fmt yuv420p10le -preset 4 -crf 44 \
+  -svtav1-params tune=0:keyint=300:scm=2:aq-mode=2:scd=1:enable-overlays=1:enable-variance-boost=1:film-grain=0 \
+  -c:a libopus -b:a 96k -movflags +faststart \
+  "compressed/.11月18日 (1).vcomp_tmp.mp4"</div>
+            </div>
+          </section>
+        </div>
+
+        <!-- RIGHT COLUMN: 3-TIER PROGRESSIVE PARAMETER INSPECTOR -->
+        <aside class="panel" aria-label="压缩参数控制面板">
+
+          <!-- Layer 1: Intent & Quality Target -->
+          <section class="panel-section">
+            <div class="section-head">
+              <h2>压缩模式与目标</h2>
+              <span class="muted">实时联动左侧预览</span>
+            </div>
+
+            <div class="control-group">
+              <div class="control-label">
+                <span>执行模式</span>
+                <span class="muted" id="modeHint">7 步自动决策</span>
+              </div>
+              <div class="seg full">
+                <label><input type="radio" name="encMode" value="auto" checked onchange="syncParams()" />智能自适应</label>
+                <label><input type="radio" name="encMode" value="practical" onchange="syncParams()" />手动实用</label>
+                <label><input type="radio" name="encMode" value="ultimate" onchange="syncParams()" />极致分镜</label>
+              </div>
+            </div>
+
+            <div class="control-group">
+              <div class="control-label">
+                <span>画质与空间取舍</span>
+                <span class="muted" id="tierTarget">目标 VMAF ~94</span>
+              </div>
+              <div class="seg full">
+                <label><input type="radio" name="tier" value="archival" onchange="syncParams()" />收藏</label>
+                <label><input type="radio" name="tier" value="balanced" checked onchange="syncParams()" />均衡</label>
+                <label><input type="radio" name="tier" value="compact" onchange="syncParams()" />省空间</label>
+                <label><input type="radio" name="tier" value="extreme" onchange="syncParams()" />极限</label>
+              </div>
+            </div>
+
+            <div class="estimate-strip">
+              <div>
+                <div class="est-k">预计输出</div>
+                <div class="est-v" id="estSize">126.9 MB</div>
+              </div>
+              <div>
+                <div class="est-k">预计缩减</div>
+                <div class="est-v" id="estPct" style="color: var(--ok);">-79.4%</div>
+              </div>
+              <div>
+                <div class="est-k">预计画质</div>
+                <div class="est-v" id="estVmaf">VMAF 94.3</div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Layer 2: Common Space-Saving Levers -->
+          <section class="panel-section">
+            <div class="section-head">
+              <h2>常用减容选项</h2>
+            </div>
+
+            <div class="control-grid-2 control-group">
+              <div>
+                <div class="control-label"><span>输出容器</span></div>
+                <div class="seg full">
+                  <label><input type="radio" name="container" value="mp4" checked onchange="syncParams()" />MP4</label>
+                  <label><input type="radio" name="container" value="mkv" onchange="syncParams()" />MKV</label>
+                </div>
+              </div>
+              <div>
+                <div class="control-label"><span>分辨率上限</span></div>
+                <select class="select-box" id="resCap" onchange="syncParams()">
+                  <option value="orig" selected>保持原分辨率</option>
+                  <option value="1080">上限 1080p (不放大)</option>
+                  <option value="720">上限 720p (省约 45%)</option>
+                  <option value="540">上限 540p (手机省流)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="control-grid-2 control-group">
+              <div>
+                <div class="control-label"><span>帧率上限</span></div>
+                <select class="select-box" id="fpsCap" onchange="syncParams()">
+                  <option value="orig" selected>保持原帧率</option>
+                  <option value="60">上限 60 fps</option>
+                  <option value="30">上限 30 fps</option>
+                </select>
+              </div>
+              <div>
+                <div class="control-label"><span>音频码率</span></div>
+                <select class="select-box" id="audioSel" onchange="syncParams()">
+                  <option value="96" selected>Opus 96k (自动防升码)</option>
+                  <option value="128">Opus 128k (听觉透明)</option>
+                  <option value="64">Opus 64k (均衡省流)</option>
+                  <option value="48">Opus 48k (手机省流)</option>
+                  <option value="32">Opus 32k 单声道人声</option>
+                  <option value="0">静音剥离 (-an)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="switch-row">
+              <label for="swCrop">自动检测并裁切黑边 (≥ 5% 面积)</label>
+              <input type="checkbox" id="swCrop" checked onchange="syncParams()" />
+            </div>
+            <div class="switch-row">
+              <label for="swVerify">压制完成后计算全片 VMAF 验收</label>
+              <input type="checkbox" id="swVerify" checked onchange="syncParams()" />
+            </div>
+            <div class="switch-row">
+              <label for="swReplace">验收通过后替换原文件 (默认保留原片)</label>
+              <input type="checkbox" id="swReplace" onchange="syncParams()" />
+            </div>
+          </section>
+
+          <!-- Layer 3: Collapsible Expert Encoder Controls -->
+          <section class="panel-section">
+            <details class="expert-drawer">
+              <summary>
+                <span>专家编码旋钮 (Layer 4 手动覆盖)</span>
+                <span class="chev">▾</span>
+              </summary>
+              <div class="expert-body">
+                <div class="switch-row" style="padding-top: 0;">
+                  <label for="swManualCrf">手动锁定 CRF (跳过自动二分搜索)</label>
+                  <input type="checkbox" id="swManualCrf" onchange="syncParams()" />
+                </div>
+
+                <div class="control-group" style="margin-top: 12px;">
+                  <div class="control-label">
+                    <span>SVT-AV1 CRF</span>
+                    <span id="crfReadout">44</span>
+                  </div>
+                  <input type="range" id="crfSlider" min="18" max="50" value="44" disabled oninput="syncParams()" />
+                </div>
+
+                <div class="control-grid-2 control-group">
+                  <div>
+                    <div class="control-label"><span>Preset 努力度</span></div>
+                    <select class="select-box" id="presetSel" onchange="syncParams()">
+                      <option value="3">Preset 3 (极慢高压缩)</option>
+                      <option value="4" selected>Preset 4 (推荐主力)</option>
+                      <option value="5">Preset 5 (较快)</option>
+                      <option value="6">Preset 6 (高速批量)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <div class="control-label"><span>搜 CRF 指标</span></div>
+                    <select class="select-box" id="metricSel" onchange="syncParams()">
+                      <option value="xpsnr" selected>XPSNR (快 4 倍)</option>
+                      <option value="vmaf">VMAF (最贴近人眼)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="control-group">
+                  <div class="control-label">
+                    <span>颗粒合成 FGS (0 = 由 Wavelet-MAD 自动)</span>
+                    <span id="fgsReadout">0</span>
+                  </div>
+                  <input type="range" id="fgsSlider" min="0" max="25" value="0" oninput="syncParams()" />
+                </div>
+              </div>
+            </details>
+          </section>
+
+        </aside>
+      </div>
+    </div>
+
+    <!-- VIEW 2: DOCTOR -->
+    <div id="view-doctor" class="view-panel">
+      <div class="panel">
+        <section class="panel-section">
+          <div class="section-head">
+            <h1>本机编码与体检环境自检</h1>
+            <span class="muted">Apple M1 (8 核 · 8 GB 统一内存) · 全部 7 组核心组件就绪</span>
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>组件</th>
+                  <th>版本 / 路径</th>
+                  <th>状态</th>
+                  <th>用途与本机适配策略</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>ffmpeg / ffprobe</strong></td>
+                  <td>9.1 (Homebrew arm64 NEON)</td>
+                  <td><span class="st st-ok">可用</span></td>
+                  <td>核心转码、元数据快检与多点内容体检</td>
+                </tr>
+                <tr>
+                  <td><strong>libsvtav1</strong></td>
+                  <td>SVT-AV1 4.3.0</td>
+                  <td><span class="st st-ok">可用</span></td>
+                  <td>10-bit 软编主力，原生支持 scm=2 / aq-mode=2 / variance-boost</td>
+                </tr>
+                <tr>
+                  <td><strong>libopus</strong></td>
+                  <td>内置编码器</td>
+                  <td><span class="st st-ok">可用</span></td>
+                  <td>听觉透明音频压缩与录屏 32k 单声道 VOIP</td>
+                </tr>
+                <tr>
+                  <td><strong>xpsnr</strong></td>
+                  <td>FFmpeg 原生滤镜</td>
+                  <td><span class="st st-ok">可用</span></td>
+                  <td>范式 B 快速闭环搜 CRF（已内置 yuv420p 位深对齐修复）</td>
+                </tr>
+                <tr>
+                  <td><strong>signalstats / scdet / cropdetect</strong></td>
+                  <td>FFmpeg 原生滤镜</td>
+                  <td><span class="st st-ok">可用</span></td>
+                  <td>第 2 步 2–3 秒轻量动态度、切镜与黑边体检</td>
+                </tr>
+                <tr>
+                  <td><strong>libvmaf</strong></td>
+                  <td>3.2.1</td>
+                  <td><span class="st st-ok">可用</span></td>
+                  <td>全片或抽样感知画质验收</td>
+                </tr>
+                <tr>
+                  <td><strong>av1an / SvtAv1EncApp</strong></td>
+                  <td>0.6.0 / 4.3.0</td>
+                  <td><span class="st st-ok">可用</span></td>
+                  <td>极致分镜模式（已针对 8 GB 内存自动限制 workers ≤ 2）</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </div>
+
+  </main>
+
+  <script>
+    const videos = [
+      {
+        name: "11月18日 (1).mp4",
+        origMb: 614.9,
+        paradigm: "范式 B · 抽样闭环二分搜 CRF",
+        ydif: "18.34",
+        sigma: "0.00",
+        crf: 44,
+        vmaf: 94.3,
+        estMb: 126.9,
+        progress: 68,
+        statusText: "正在执行第 5 步：探针 CRF 44 已收敛（VMAF 94.30），准备进入正式压制",
+        steps: ["done", "done", "done", "done", "active", "", ""]
+      },
+      {
+        name: "qingchun (3).mp4",
+        origMb: 176.5,
+        paradigm: "范式 A · 短片规则直压 (180s)",
+        ydif: "6.52",
+        sigma: "0.74",
+        crf: 32,
+        vmaf: 94.6,
+        estMb: 58.1,
+        progress: 100,
+        statusText: "已完成验收并落盘：176.5 MB → 58.1 MB (-67.1%)，全片 VMAF 94.62",
+        steps: ["done", "done", "done", "done", "done", "done", "done"]
+      },
+      {
+        name: "qiqi_x (3).mp4",
+        origMb: 67.3,
+        paradigm: "范式 A · 短片规则直压 (60s)",
+        ydif: "13.00",
+        sigma: "0.00",
+        crf: 32,
+        vmaf: 95.5,
+        estMb: 9.5,
+        progress: 100,
+        statusText: "已完成验收并落盘：67.3 MB → 9.5 MB (-85.9%)，全片 VMAF 95.50",
+        steps: ["done", "done", "done", "done", "done", "done", "done"]
+      },
+      {
+        name: "美甲 li.mp4",
+        origMb: 5.8,
+        paradigm: "第 1 步快检拦截 · 自动跳过",
+        ydif: "0.63",
+        sigma: "0.00",
+        crf: 0,
+        vmaf: 0,
+        estMb: 5.8,
+        progress: 100,
+        statusText: "已是低码率 AV1 (151 kbps ≤ 600 kbps)，自动跳过以避免二次压缩劣化",
+        steps: ["done", "", "", "", "", "", ""]
+      }
+    ];
+
+    let activeIdx = 0;
+    let simTimer = null;
+
+    function switchMainView(view) {
+      document.querySelectorAll(".view-panel").forEach(el => el.classList.remove("active"));
+      document.getElementById("view-" + view).classList.add("active");
+    }
+
+    function switchSubTab(evt, id) {
+      document.querySelectorAll(".tab-link").forEach(el => el.classList.remove("active"));
+      document.querySelectorAll(".sub-panel").forEach(el => el.classList.remove("active"));
+      evt.currentTarget.classList.add("active");
+      document.getElementById(id).classList.add("active");
+    }
+
+    function selectVideo(idx, rowEl) {
+      activeIdx = idx;
+      document.querySelectorAll("#queueTable tbody tr").forEach(r => r.classList.remove("selected"));
+      rowEl.classList.add("selected");
+      const v = videos[idx];
+      document.getElementById("activeTitle").textContent = "执行过程观测：" + v.name;
+      document.getElementById("activeParadigm").textContent = v.paradigm;
+      document.getElementById("progressLabel").textContent = v.statusText;
+      document.getElementById("progressPct").textContent = v.progress + "%";
+      document.getElementById("progressBar").style.width = v.progress + "%";
+      document.getElementById("mYdif").textContent = v.ydif;
+      document.getElementById("mSigma").textContent = v.sigma;
+
+      const nodes = document.querySelectorAll("#pipelineRail .step-node");
+      nodes.forEach((n, i) => {
+        n.classList.remove("done", "active");
+        if (v.steps[i]) n.classList.add(v.steps[i]);
+      });
+
+      syncParams();
+    }
+
+    function syncParams() {
+      const v = videos[activeIdx];
+      const tier = document.querySelector('input[name="tier"]:checked').value;
+      const mode = document.querySelector('input[name="encMode"]:checked').value;
+      const container = document.querySelector('input[name="container"]:checked').value;
+      const resCap = document.getElementById("resCap").value;
+      const audio = document.getElementById("audioSel").value;
+      const preset = document.getElementById("presetSel").value;
+      const manualCrf = document.getElementById("swManualCrf").checked;
+      const crfSlider = document.getElementById("crfSlider");
+      const fgs = document.getElementById("fgsSlider").value;
+
+      crfSlider.disabled = !manualCrf;
+      document.getElementById("fgsReadout").textContent = fgs;
+
+      const tierMap = {
+        archival: { mult: 1.45, crfShift: -6, vmaf: 95.2, hint: "目标 VMAF ~95" },
+        balanced: { mult: 1.00, crfShift: 0,  vmaf: 94.3, hint: "目标 VMAF ~94" },
+        compact:  { mult: 0.76, crfShift: 4,  vmaf: 92.1, hint: "目标 VMAF ~92" },
+        extreme:  { mult: 0.58, crfShift: 8,  vmaf: 89.4, hint: "目标 VMAF ~89" }
+      };
+      const resMult = { orig: 1.0, "1080": 0.92, "720": 0.56, "540": 0.38 }[resCap];
+
+      const modeHints = {
+        auto: "7 步自动决策",
+        practical: "单遍固定 CRF",
+        ultimate: "Av1an 分镜寻优"
+      };
+      document.getElementById("modeHint").textContent = modeHints[mode];
+      document.getElementById("tierTarget").textContent = tierMap[tier].hint;
+
+      const effectiveCrf = manualCrf
+        ? parseInt(crfSlider.value, 10)
+        : Math.max(18, Math.min(50, (v.crf || 32) + tierMap[tier].crfShift));
+      document.getElementById("crfReadout").textContent = effectiveCrf;
+
+      const baseMb = v.estMb * tierMap[tier].mult * resMult;
+      const estMb = Math.min(v.origMb, Math.max(1.2, baseMb));
+      const pct = ((1 - estMb / v.origMb) * 100).toFixed(1);
+      const savedMb = Math.max(0, v.origMb - estMb).toFixed(0);
+
+      document.getElementById("estSize").textContent = estMb.toFixed(1) + " MB";
+      document.getElementById("estPct").textContent = "-" + pct + "%";
+      document.getElementById("estVmaf").textContent = "VMAF " + tierMap[tier].vmaf.toFixed(1);
+
+      document.getElementById("mCrf").textContent = v.crf ? ("CRF " + effectiveCrf + " · " + (audio === "0" ? "静音" : audio + "k")) : "跳过";
+      document.getElementById("mSave").textContent = v.crf ? ("-" + pct + "% (省 " + savedMb + " MB)") : "保留原片";
+
+      // Sync DecisionTrace rows
+      document.getElementById("tr-preset").textContent = "yuv420p10le, tune=0, preset=" + preset;
+      document.getElementById("tr-fgs").textContent = "film-grain=" + fgs + ", denoise=" + (fgs > 0 ? 1 : 0);
+      document.getElementById("tr-audio").textContent = audio === "0" ? "静音 (-an)" : ("libopus " + audio + "k");
+      document.getElementById("tr-crf-val").textContent = "CRF " + effectiveCrf + (manualCrf ? " (手动锁定)" : " (自动锁定)");
+      document.getElementById("tr-crf-owner").textContent = manualCrf ? "用户覆盖" : "范式闭环";
+      document.getElementById("tr-crf-owner").className = "st " + (manualCrf ? "st-warn" : "st-ok");
+      document.getElementById("tr-crf-layer").textContent = manualCrf ? "Layer 4" : "Step 5";
+
+      const audioArg = audio === "0" ? "-an" : ("-c:a libopus -b:a " + audio + "k");
+      const scaleArg = resCap === "orig" ? "" : (' \\\n  -vf "scale=\'min(' + resCap + ',iw)\':-2:flags=lanczos"');
+      const faststart = container === "mp4" ? " -movflags +faststart" : "";
+      document.getElementById("cmdPreview").textContent =
+        'ffmpeg -y -i "' + v.name + '" \\\n' +
+        '  -map 0:v:0 -map 0:a:0?' + scaleArg + ' \\\n' +
+        '  -c:v libsvtav1 -pix_fmt yuv420p10le -preset ' + preset + ' -crf ' + effectiveCrf + ' \\\n' +
+        '  -svtav1-params tune=0:keyint=300:scm=2:aq-mode=2:scd=1:enable-overlays=1:enable-variance-boost=1:film-grain=' + fgs + ' \\\n' +
+        '  ' + audioArg + faststart + ' \\\n' +
+        '  "compressed/.' + v.name.replace(/\.[^.]+$/, "") + '.vcomp_tmp.' + container + '"';
+    }
+
+    function toggleSimulation() {
+      const btn = document.getElementById("runBtn");
+      if (simTimer) {
+        clearInterval(simTimer);
+        simTimer = null;
+        btn.textContent = "开始自适应压缩";
+        return;
+      }
+      btn.textContent = "暂停演示";
+      let pct = 68;
+      const nodes = document.querySelectorAll("#pipelineRail .step-node");
+      simTimer = setInterval(() => {
+        pct = Math.min(100, pct + 4);
+        document.getElementById("progressPct").textContent = pct + "%";
+        document.getElementById("progressBar").style.width = pct + "%";
+        if (pct >= 72 && pct < 96) {
+          nodes[4].className = "step-node done";
+          nodes[5].className = "step-node active";
+          document.getElementById("progressLabel").textContent = "正在执行第 6 步：SVT-AV1 10-bit 正式压制中 (CRF 44, ~480% CPU)";
+          document.getElementById("row0-st").textContent = "压制中 " + pct + "%";
+        }
+        if (pct >= 96 && pct < 100) {
+          nodes[5].className = "step-node done";
+          nodes[6].className = "step-node active";
+          document.getElementById("progressLabel").textContent = "正在执行第 7 步：校验时长与体积缩减，原子落盘中...";
+        }
+        if (pct >= 100) {
+          nodes[6].className = "step-node done";
+          document.getElementById("progressLabel").textContent = "全部 7 步完成并验收通过：614.9 MB → 126.9 MB (-79.4%)，VMAF 94.30";
+          document.getElementById("row0-st").textContent = "已完成 (-79%)";
+          document.getElementById("row0-st").className = "st st-ok";
+          clearInterval(simTimer);
+          simTimer = null;
+          btn.textContent = "重新演示";
+        }
+      }, 320);
+    }
+
+    syncParams();
+  </script>
+</body>
+</html>

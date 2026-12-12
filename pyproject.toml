@@ -5,10 +5,13 @@ description = "Visually lossless AV1 video compression CLI supporting practical 
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "fastapi>=0.168.0",
     "pydantic>=2.14.4",
     "questionary>=2.1.1",
     "rich>=15.0.0",
     "typer>=0.29.3",
+    "uvicorn>=0.56.0",
+    "websockets>=17.4",
 ]
 
 [project.scripts]
@@ -26,5 +29,6 @@ testpaths = ["tests"]
 
 [dependency-groups]
 dev = [
+    "httpx>=0.29.0",
     "pytest>=9.2.0",
 ]

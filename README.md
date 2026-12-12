@@ -8,12 +8,17 @@
 | **`practical`（手动日常）** | 手动指定 CRF 压制 | FFmpeg `libsvtav1` 10-bit + `libopus` | 需要固定 CRF 批量统一压制时 |
 | **`ultimate`（极致天花板）** | 单文件极限省空间 | Av1an 分镜目标质量 (`--target-quality 95`) + `SvtAv1EncApp` 10-bit + `libopus` | 多镜头长片收藏，按镜头逐段锁死 VMAF |
 
-## 环境要求
+## 环境要求（支持 macOS & Windows）
 
-本机需具备 `ffmpeg`（含 `libsvtav1`、`libopus`、`libvmaf`），若使用 `ultimate` 模式还需 `av1an` 与 `svt-av1`：
+本机需具备 `ffmpeg`（含 `libsvtav1`、`libopus`、`xpsnr`、`libvmaf`），若使用 `ultimate` 分镜模式还需 `av1an` 与 `svt-av1`：
 
 ```bash
+# macOS (Homebrew)
 brew install ffmpeg svt-av1 av1an
+
+# Windows (winget)
+winget install Gyan.FFmpeg
+# （可选：如需 ultimate 分镜模式，可另装 av1an、SvtAv1EncApp 与 MKVToolNix）
 ```
 
 安装 Python 依赖并一键自检：
@@ -25,7 +30,15 @@ uv run vcomp doctor
 
 ## 快速上手
 
-### 1. 交互式菜单（推荐，不用记参数）
+### 0. 可视化 Web 工作台（推荐）
+一键启动本地 `vcomp Studio`（FastAPI + WebSocket），在浏览器里扫描目录、实时查看 7 步执行进度、体检数据、`DecisionTrace` 决策单、抽样搜 CRF 曲线与动态调参：
+
+```bash
+uv run vcomp ui
+# 默认打开 http://127.0.0.1:8765（可加 --port 8888 或 --no-browser）
+```
+
+### 1. 交互式菜单（命令行）
 不传 `--mode` 直接指定文件或目录，终端会弹出菜单让你选择压缩模式、输出容器（`.mp4` / `.mkv`）、片源类型（实拍 / 动漫 / 录屏）、CRF/VMAF 与是否校验画质：
 
 ```bash

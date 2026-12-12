@@ -348,5 +348,25 @@ def doctor() -> None:
         raise typer.Exit(code=1)
 
 
+@app.command()
+def ui(
+    host: Annotated[str, typer.Option("--host", help="监听地址")] = "127.0.0.1",
+    port: Annotated[int, typer.Option("--port", "-p", help="监听端口")] = 8765,
+    no_browser: Annotated[bool, typer.Option("--no-browser", help="启动时不自动打开浏览器")] = False,
+) -> None:
+    """启动本地 vcomp Studio 可视化 Web 工作台。"""
+    import threading
+    import webbrowser
+    import uvicorn
+    from vcomp.web.app import create_app
+
+    url = f"http://{host}:{port}"
+    console.print(f"[bold cyan]vcomp Studio[/bold cyan] 已启动：[link={url}]{url}[/link]")
+    if not no_browser:
+        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+
+    uvicorn.run(create_app(), host=host, port=port, log_level="warning")
+
+
 def main() -> None:
     app()
