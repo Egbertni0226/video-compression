@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from vcomp.config import VcompConfig, load_config
 from vcomp.deps import ensure_local_bin_on_path, install_missing_dependencies
+from vcomp.history import get_compression_run_detail, get_history_db_path, list_compression_runs
 from vcomp.web.manager import StudioManager
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -174,6 +175,18 @@ def create_app(manager: StudioManager | None = None) -> FastAPI:
     @app.get("/api/doctor")
     async def get_doctor() -> dict[str, Any]:
         return await asyncio.to_thread(studio.doctor)
+
+    @app.get("/api/history")
+    async def get_history(limit: int = 50, status: str | None = None) -> dict[str, Any]:
+        runs = await asyncio.to_thread(list_compression_runs, limit, status)
+        return {"db_path": str(get_history_db_path()), "count": len(runs), "runs": runs}
+
+    @app.get("/api/history/{run_id}")
+    async def get_history_detail(run_id: int) -> dict[str, Any]:
+        detail = await asyncio.to_thread(get_compression_run_detail, run_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail=f"未找到历史记录 ID: {run_id}")
+        return detail
 
     @app.post("/api/setup")
     async def run_setup(req: SetupRequest) -> dict[str, Any]:

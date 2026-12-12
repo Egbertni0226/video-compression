@@ -359,6 +359,54 @@ def setup(
 
 
 @app.command()
+def history(
+    limit: Annotated[int, typer.Option("--limit", "-n", help="显示最近 N 条执行记录")] = 20,
+    status: Annotated[str | None, typer.Option("--status", help="按状态过滤: compressed/skipped/failed/cancelled")] = None,
+) -> None:
+    """查看 SQLite 中记录的历史压缩执行数据。"""
+    from vcomp.history import get_history_db_path, list_compression_runs
+
+    db_path = get_history_db_path()
+    runs = list_compression_runs(limit=limit, status=status)
+    console.print(f"[dim]数据库路径: {db_path}[/dim]")
+    if not runs:
+        console.print("[yellow]暂无历史压缩记录。[/yellow]")
+        return
+
+    table = Table(title=f"vcomp 执行历史（最近 {len(runs)} 条）")
+    table.add_column("ID", justify="right", style="dim")
+    table.add_column("时间", style="dim")
+    table.add_column("文件", style="bold")
+    table.add_column("状态", justify="center")
+    table.add_column("原→压后", justify="right")
+    table.add_column("缩减", justify="right")
+    table.add_column("CRF", justify="right")
+    table.add_column("VMAF", justify="right")
+    table.add_column("耗时", justify="right")
+
+    for r in runs:
+        orig_mb = (r["original_size_bytes"] or 0) / (1024 * 1024)
+        comp_mb = (r["compressed_size_bytes"] or 0) / (1024 * 1024)
+        size_str = f"{orig_mb:.1f}→{comp_mb:.1f}M" if comp_mb > 0 else f"{orig_mb:.1f}M"
+        red_str = f"-{r['reduction_pct']:.1f}%" if r["reduction_pct"] > 0 else "-"
+        crf_str = str(r["final_crf"]) if r["final_crf"] is not None else "-"
+        vmaf_str = f"{r['vmaf_score']:.2f}" if r["vmaf_score"] is not None else "-"
+        created = str(r["created_at"])[5:16].replace("T", " ")
+        table.add_row(
+            str(r["id"]),
+            created,
+            str(r["input_name"]),
+            str(r["status"]),
+            size_str,
+            red_str,
+            crf_str,
+            vmaf_str,
+            f"{r['elapsed_seconds']:.1f}s",
+        )
+    console.print(table)
+
+
+@app.command()
 def ui(
     host: Annotated[str, typer.Option("--host", help="监听地址")] = "127.0.0.1",
     port: Annotated[int, typer.Option("--port", "-p", help="监听端口")] = 8765,

@@ -590,6 +590,8 @@ class StudioManager:
             user_overrides=overrides,
             system_ram_gb=self._ram_gb,
             cancel_event=self._cancel_event,
+            source="web",
+            logs_provider=lambda: list(task.logs),
             callbacks=PipelineCallbacks(
                 on_skip=_on_skip,
                 on_triage_start=_on_triage_start,

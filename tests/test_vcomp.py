@@ -642,10 +642,15 @@ def test_unified_pipeline_doctor_and_verifier_subsampling(tmp_path: Path) -> Non
     assert _vmaf_subsample_for_duration(600.0) == 3
     assert _vmaf_subsample_for_duration(2400.0) == 5
 
-    # 3. Unified pipeline handles skip, dry_run, and cancellation cleanly
+    # 3. Unified pipeline handles skip, dry_run, and cancellation cleanly (isolated test DB)
+    test_db = tmp_path / "test_history.db"
     av1_compact = _sample_info(width=544, height=960, video_codec="av1", video_bitrate_kbps=150.0)
     skip_out = execute_video_pipeline(
-        av1_compact.path, tmp_path / "out.mp4", VcompConfig(), info=av1_compact
+        av1_compact.path,
+        tmp_path / "out.mp4",
+        VcompConfig(),
+        info=av1_compact,
+        history_db_path=test_db,
     )
     assert skip_out.status == "skipped"
 
@@ -657,6 +662,7 @@ def test_unified_pipeline_doctor_and_verifier_subsampling(tmp_path: Path) -> Non
         info=h264_info,
         cached_triage=TriageReport(ydif_mean=8.0, ydif_median=7.0),
         dry_run=True,
+        history_db_path=test_db,
     )
     assert dry_out.status == "dry_run"
     assert dry_out.plan is not None and dry_out.plan.paradigm == "A_heuristic"
@@ -669,5 +675,78 @@ def test_unified_pipeline_doctor_and_verifier_subsampling(tmp_path: Path) -> Non
         VcompConfig(mode=CompressionMode.AUTO),
         info=h264_info,
         cancel_event=cancel_ev,
+        history_db_path=test_db,
     )
     assert cancel_out.status == "cancelled"
+
+
+def test_sqlite_history_records_full_pipeline_and_probes(tmp_path: Path) -> None:
+    from vcomp.history import (
+        get_compression_run_detail,
+        list_compression_runs,
+        record_compression_run,
+    )
+    from vcomp.searcher import SearchResult
+
+    db_path = tmp_path / "vcomp_history.db"
+    info = _sample_info(duration=334.0, width=960, height=1280, video_bitrate_kbps=3026.0)
+    triage = TriageReport(
+        ydif_mean=11.81,
+        ydif_median=11.4,
+        ydif_max=38.06,
+        noise_sigma=0.0,
+        spatial_energy=2.28,
+        flat_ratio=0.801,
+        yavg_mean=140.0,
+        dark_frame_ratio=0.0,
+        detected_content="live",
+    )
+    cfg = VcompConfig(mode=CompressionMode.AUTO, quality_tier=QualityTier.BALANCED)
+    plan = build_adaptive_plan(info, triage, cfg)
+    search_res = SearchResult(
+        best_crf=42,
+        best_score=95.0,
+        metric="vmaf",
+        est_full_mb=16.94,
+        est_percent=12.7,
+        probes=[
+            ProbePoint(crf=36, score=96.87, min_score=94.19, metric="vmaf", est_full_mb=23.78, est_percent=17.8, elapsed_seconds=19.2),
+            ProbePoint(crf=42, score=95.00, min_score=91.02, metric="vmaf", est_full_mb=16.94, est_percent=12.7, elapsed_seconds=24.8),
+        ],
+    )
+
+    run_id = record_compression_run(
+        input_path=info.path,
+        output_path=tmp_path / "out.mp4",
+        status="compressed",
+        source="web",
+        elapsed_seconds=120.5,
+        original_size_bytes=133_000_000,
+        compressed_size_bytes=19_800_000,
+        vmaf_score=94.62,
+        info=info,
+        triage=triage,
+        plan=plan,
+        search_result=search_res,
+        effective_config=plan.effective_config.model_copy(update={"crf": 42}),
+        command_line="ffmpeg -i sample.mp4 -crf 42 out.mp4",
+        logs=["[12:00:00] started", "[12:02:00] done"],
+        db_path=db_path,
+    )
+    assert run_id > 0
+
+    runs = list_compression_runs(limit=10, db_path=db_path)
+    assert len(runs) == 1
+    assert runs[0]["status"] == "compressed"
+    assert runs[0]["final_crf"] == 42
+    assert runs[0]["vmaf_score"] == 94.62
+    assert runs[0]["probe_count"] == 2
+    assert runs[0]["ydif_mean"] == 11.81
+
+    detail = get_compression_run_detail(run_id, db_path=db_path)
+    assert detail is not None
+    assert len(detail["probe_points"]) == 2
+    assert detail["probe_points"][1]["crf"] == 42
+    assert detail["probe_points"][1]["min_score"] == 91.02
+    assert len(detail["traces"]) >= 5
+    assert detail["logs"] == ["[12:00:00] started", "[12:02:00] done"]
