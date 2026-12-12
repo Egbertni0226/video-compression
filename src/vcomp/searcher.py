@@ -35,6 +35,7 @@ class ProbePoint(BaseModel):
 
     crf: int
     score: float
+    min_score: float | None = None
     metric: Literal["xpsnr", "vmaf"]
     est_full_mb: float
     est_percent: float
@@ -119,7 +120,17 @@ def _compute_sample_vmaf(
     if res.returncode != 0 or not log_path.exists():
         raise RuntimeError(f"Sample VMAF failed: {res.stderr.strip()}")
     data = json.loads(log_path.read_text(encoding="utf-8"))
-    return round(float(data["pooled_metrics"]["vmaf"]["mean"]), 2)
+    vmaf_pool = data["pooled_metrics"]["vmaf"]
+    # Prefer harmonic_mean to penalize localized frame-level quality dips
+    return round(float(vmaf_pool.get("harmonic_mean", vmaf_pool["mean"])), 2)
+
+
+def _aggregate_segment_scores(scores: list[float]) -> tuple[float, float]:
+    """Return (harmonic_mean, min_score) across sampled segments to protect worst-case scenes."""
+    if not scores:
+        return 0.0, 0.0
+    hmean = len(scores) / sum(1.0 / max(1.0, s) for s in scores)
+    return round(hmean, 2), round(min(scores), 2)
 
 
 def _estimate_audio_mb(info: VideoInfo, audio_kbps: int) -> float:
@@ -142,15 +153,17 @@ def _predict_next_crf_secant(
     metric: Literal["xpsnr", "vmaf"],
     low_crf: int,
     high_crf: int,
+    max_extrap_step: int = 10,
 ) -> int:
-    """Predict next CRF via Logit-Secant interpolation (falls back to midpoint)."""
+    """Predict next CRF via bracketed Logit-Secant interpolation with extrapolation trust-region."""
     if len(probes) < 2:
         return (low_crf + high_crf) // 2
 
     # Prefer the tightest bracketing pair around target; otherwise use the 2 closest probes
     below = [p for p in probes if p.score < target]
     above = [p for p in probes if p.score >= target]
-    if below and above:
+    bracketed = bool(below and above)
+    if bracketed:
         p1 = min(above, key=lambda p: p.score - target)
         p2 = min(below, key=lambda p: target - p.score)
     else:
@@ -164,6 +177,10 @@ def _predict_next_crf_secant(
         return (low_crf + high_crf) // 2
 
     est = p1.crf + (yt - y1) * (p2.crf - p1.crf) / (y2 - y1)
+    if not bracketed:
+        # Trust-region clamp prevents flat high-VMAF slopes from jumping wildly to CRF bounds
+        delta = max(-float(max_extrap_step), min(float(max_extrap_step), est - p1.crf))
+        est = p1.crf + delta
     return max(low_crf, min(high_crf, round(est)))
 
 
@@ -336,7 +353,7 @@ def search_optimal_crf(
             total_bytes = sum(sz for sz, _ in sample_results)
             scores = [sc for _, sc in sample_results]
 
-            avg_score = round(sum(scores) / len(scores), 2)
+            pooled_score, min_seg_score = _aggregate_segment_scores(scores)
             est_vid_mb = (
                 (total_bytes / (1024.0 * 1024.0))
                 * (info.duration / total_sample_sec)
@@ -346,7 +363,8 @@ def search_optimal_crf(
             est_pct = round((est_full_mb / orig_mb) * 100.0, 1)
             pt = ProbePoint(
                 crf=crf_val,
-                score=avg_score,
+                score=pooled_score,
+                min_score=min_seg_score,
                 metric=metric,
                 est_full_mb=est_full_mb,
                 est_percent=est_pct,
@@ -358,13 +376,15 @@ def search_optimal_crf(
                 on_probe(pt)
             return pt
 
-        # Logit-Secant interpolation search for the HIGHEST CRF meeting target
+        # Logit-Secant interpolation search for the HIGHEST CRF meeting target + worst-segment floor
+        floor_margin = 3.5 if metric == "vmaf" else 2.0
         best_passing: ProbePoint | None = None
         next_crf = max(low_crf, min(high_crf, cfg.crf))
 
         for round_idx in range(eff_rounds):
             pt = eval_crf(next_crf)
-            if pt.score >= target - 0.25:
+            floor_ok = pt.min_score is None or pt.min_score >= target - floor_margin
+            if pt.score >= target - 0.25 and floor_ok:
                 if best_passing is None or pt.crf > best_passing.crf:
                     best_passing = pt
                 # Early convergence stop: already within tight tolerance of target integer CRF

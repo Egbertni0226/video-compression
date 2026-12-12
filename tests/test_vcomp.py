@@ -27,6 +27,7 @@ from vcomp.profiles import (
     format_ffmpeg_svtav1_params,
 )
 from vcomp.runner import resolve_output_path
+from vcomp.searcher import ProbePoint, _aggregate_segment_scores, _predict_next_crf_secant
 from vcomp.triage import SegmentStat, TriageReport, _needs_idet_check, _parse_idet_counts, _triage_anchor_plan, classify_content
 
 
@@ -595,3 +596,30 @@ def test_step4_gpf_routing_long_video_ladder_and_stratified_sampling() -> None:
 
     # Direct helper edge-case check: returns [] when fewer anchors than requested samples
     assert _select_stratified_timestamps(anchors_9[:2], count=4, duration=600.0, seg_sec=6.0) == []
+
+
+def test_step5_harmonic_pooling_and_secant_trust_region() -> None:
+    # 1. Harmonic mean penalizes a single bad segment more strictly than arithmetic mean
+    scores = [96.0, 96.0, 96.0, 96.0, 84.0]
+    arith_mean = sum(scores) / len(scores)  # 93.6
+    hmean, min_sc = _aggregate_segment_scores(scores)
+    assert min_sc == 84.0
+    assert hmean < arith_mean
+    assert hmean == 93.33
+
+    # 2. Unbracketed Logit-Secant clamps flat high-VMAF slope extrapolation to +/-10 CRF
+    flat_probes = [
+        ProbePoint(crf=20, score=99.1, metric="vmaf", est_full_mb=100.0, est_percent=90.0, elapsed_seconds=1.0),
+        ProbePoint(crf=26, score=98.9, metric="vmaf", est_full_mb=85.0, est_percent=75.0, elapsed_seconds=1.0),
+    ]
+    next_crf = _predict_next_crf_secant(flat_probes, target=93.5, metric="vmaf", low_crf=27, high_crf=52)
+    # Without trust-region clamp, flat slope would shoot straight to 52; clamped to 26 + 10 = 36
+    assert next_crf == 36
+
+    # 3. Bracketed Logit-Secant interpolates cleanly inside the bracket without artificial clipping
+    bracket_probes = [
+        ProbePoint(crf=30, score=95.5, metric="vmaf", est_full_mb=105.0, est_percent=29.0, elapsed_seconds=1.0),
+        ProbePoint(crf=36, score=92.9, metric="vmaf", est_full_mb=64.0, est_percent=17.6, elapsed_seconds=1.0),
+    ]
+    interp_crf = _predict_next_crf_secant(bracket_probes, target=93.5, metric="vmaf", low_crf=31, high_crf=35)
+    assert 34 <= interp_crf <= 35
