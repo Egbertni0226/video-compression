@@ -178,7 +178,8 @@ def build_video_filter_args(config: VcompConfig, info: VideoInfo | None = None) 
             filters.append(f"scale='min({cap},iw)':'min({cap},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos")
 
     if config.content_type == ContentType.SCREEN and config.screen_vfr:
-        filters.append("mpdecimate")
+        # Strict duplicate-only threshold + max=12 heartbeat so subtle motion & player seek stay intact
+        filters.append("mpdecimate=max=12:hi=64*2:lo=64*1:frac=0.05")
 
     args: list[str] = []
     if filters:
@@ -219,5 +220,8 @@ def build_audio_args(info: VideoInfo, config: VcompConfig) -> list[str]:
         and info.audio_bitrate_kbps <= config.audio_bitrate_kbps + 16
     ):
         return ["-c:a", "copy"]
+
+    if info.audio_channels == 1:
+        return ["-c:a", "libopus", "-ac", "1", "-b:a", f"{config.audio_bitrate_kbps}k"]
 
     return ["-c:a", "libopus", "-b:a", f"{config.audio_bitrate_kbps}k"]

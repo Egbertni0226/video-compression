@@ -68,7 +68,10 @@ class VideoInfo(BaseModel):
         parts = self.sar.split(":", 1)
         try:
             num, den = int(parts[0]), int(parts[1])
-            return num > 0 and den > 0 and num != den
+            if num <= 0 or den <= 0 or num == den:
+                return False
+            # Ignore sub-2% macroblock alignment rounding (e.g. 608x1080 SAR 1215:1216)
+            return abs((num / den) - 1.0) >= 0.02
         except ValueError:
             return False
 
@@ -111,6 +114,17 @@ def _normalize_color_tag(val: object) -> str:
     return s
 
 
+def _detect_true_vfr(avg_fps: float, r_fps: float, field_order: str) -> bool:
+    """Distinguish genuine variable frame rate from 90kHz container clocks or 2x field timebases."""
+    if avg_fps <= 0.0 or r_fps <= 0.0:
+        return False
+    # Ignore raw muxer clock timebases (e.g. 1000/1 or 90000/1 in TS/MP4)
+    if r_fps > 240.0:
+        return False
+    # Ignore H.264 progressive streams storing 2x field tick rate in r_frame_rate (e.g. 29.97 vs 59.94)
+    if field_order in ("", "progressive") and abs(r_fps - 2.0 * avg_fps) / (2.0 * avg_fps) < 0.02:
+        return False
+    return abs(r_fps - avg_fps) / max(r_fps, avg_fps) > 0.05
 def _normalize_sar(val: object) -> str:
     s = str(val or "").strip()
     if not s or s in ("N/A", "0:1", "0:0"):
@@ -210,12 +224,9 @@ def probe_video(path: Path) -> VideoInfo:
     height = int(v_stream.get("height", 0))
     avg_fps = _parse_fraction(v_stream.get("avg_frame_rate"))
     r_fps = _parse_fraction(v_stream.get("r_frame_rate"))
-    fps = avg_fps or r_fps
-    is_vfr = (
-        avg_fps > 0.0
-        and r_fps > 0.0
-        and abs(r_fps - avg_fps) / max(r_fps, avg_fps) > 0.05
-    )
+    fps = avg_fps or (r_fps if r_fps <= 240.0 else 0.0)
+    field_order = _normalize_color_tag(v_stream.get("field_order"))
+    is_vfr = _detect_true_vfr(avg_fps, r_fps, field_order)
 
     total_bitrate_bps = _safe_float(fmt.get("bit_rate"))
     if total_bitrate_bps <= 0 and duration > 0:
@@ -235,7 +246,6 @@ def probe_video(path: Path) -> VideoInfo:
     is_hdr = color_transfer in ("smpte2084", "arib-std-b67") or color_primaries == "bt2020"
     rotation, mastering_display, content_light = _parse_side_data(v_stream)
     sar = _normalize_sar(v_stream.get("sample_aspect_ratio"))
-    field_order = _normalize_color_tag(v_stream.get("field_order"))
 
     return VideoInfo(
         path=path,
@@ -271,15 +281,18 @@ def probe_video(path: Path) -> VideoInfo:
     )
 
 
-def _av1_skip_threshold_kbps(pixels: int) -> float:
-    """Bitrate threshold below which an AV1 stream is already compact."""
+def _av1_skip_threshold_kbps(pixels: int, fps: float = 30.0) -> float:
+    """Bitrate threshold below which an AV1 stream is already compact (scaled modestly for HFR)."""
+    fps_scale = 1.35 if fps >= 50.0 else 1.0
     if pixels <= 550_000:  # <= 540p
-        return 600.0
-    if pixels <= 1_000_000:  # <= 720p
-        return 1200.0
-    if pixels <= 2_200_000:  # <= 1080p
-        return 2500.0
-    return 5000.0  # 1440p / 4K+
+        base = 600.0
+    elif pixels <= 1_000_000:  # <= 720p
+        base = 1200.0
+    elif pixels <= 2_200_000:  # <= 1080p
+        base = 2500.0
+    else:
+        base = 5000.0  # 1440p / 4K+
+    return base * fps_scale
 
 
 def should_skip(info: VideoInfo, force: bool = False) -> tuple[bool, str]:
@@ -287,7 +300,7 @@ def should_skip(info: VideoInfo, force: bool = False) -> tuple[bool, str]:
     if force:
         return False, ""
 
-    threshold = _av1_skip_threshold_kbps(info.pixels)
+    threshold = _av1_skip_threshold_kbps(info.pixels, fps=info.fps)
 
     if info.video_codec == "av1" and info.video_bitrate_kbps <= threshold:
         return (

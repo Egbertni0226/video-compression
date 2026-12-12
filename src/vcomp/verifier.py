@@ -22,7 +22,12 @@ class VerificationResult(BaseModel):
     vmaf_score: float | None = None
 
 
-def compute_vmaf(distorted_path: Path, reference_path: Path) -> float:
+def compute_vmaf(
+    distorted_path: Path,
+    reference_path: Path,
+    reference_fps: float | None = None,
+    align_vfr: bool = False,
+) -> float:
     """Compute mean VMAF score using FFmpeg's built-in libvmaf filter."""
     threads = max(2, min(8, os.cpu_count() or 4))
     with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tmp:
@@ -31,9 +36,17 @@ def compute_vmaf(distorted_path: Path, reference_path: Path) -> float:
     try:
         # Escape path characters for FFmpeg filtergraph
         safe_log = str(log_path).replace("\\", "/").replace(":", "\\:")
+        if align_vfr and reference_fps and reference_fps > 0:
+            dist_chain = f"[0:v]fps={reference_fps},settb=AVTB,setpts=N/(24*TB)[dist];"
+            ref_chain = f"[1:v]fps={reference_fps},settb=AVTB,setpts=N/(24*TB)[ref];"
+        else:
+            # Use a shared constant synthetic frame clock (24fps) instead of per-stream FRAME_RATE,
+            # preventing 2x/90kHz container r_frame_rate mismatches from desyncing identical frame sequences.
+            dist_chain = "[0:v]settb=AVTB,setpts=N/(24*TB)[dist];"
+            ref_chain = "[1:v]settb=AVTB,setpts=N/(24*TB)[ref];"
         lavfi = (
-            "[0:v]settb=AVTB,setpts=N/FRAME_RATE/TB[dist];"
-            "[1:v]settb=AVTB,setpts=N/FRAME_RATE/TB[ref];"
+            f"{dist_chain}"
+            f"{ref_chain}"
             f"[dist][ref]libvmaf=log_fmt=json:log_path='{safe_log}':n_threads={threads}"
         )
         cmd = [
@@ -104,7 +117,17 @@ def verify_output(
 
     vmaf_score: float | None = None
     if run_vmaf:
-        vmaf_score = compute_vmaf(output_path, original_info.path)
+        needs_vfr_align = out_info.is_vfr or (
+            original_info.fps > 0
+            and out_info.fps > 0
+            and abs(out_info.fps - original_info.fps) / original_info.fps > 0.05
+        )
+        vmaf_score = compute_vmaf(
+            output_path,
+            original_info.path,
+            reference_fps=original_info.fps,
+            align_vfr=needs_vfr_align,
+        )
 
     return VerificationResult(
         valid=True,

@@ -25,13 +25,16 @@ class TriageReport(BaseModel):
     duplicate_ratio: float = 0.0
     scene_cuts_per_min: float = 0.0
     noise_sigma: float = 0.0
+    spatial_energy: float = 0.0
+    flat_ratio: float = 0.0
+    sat_mean: float = 0.0
     yavg_mean: float = 128.0
     dark_frame_ratio: float = 0.0
     detected_crop: str | None = None
     black_bar_ratio: float = 0.0
     is_interlaced: bool = False
     interlace_scan_type: Literal["progressive", "tff", "bff", "unknown"] = "progressive"
-    detected_content: Literal["screen", "low_motion", "live"] = "live"
+    detected_content: Literal["screen", "anime", "low_motion", "live"] = "live"
     elapsed_seconds: float = 0.0
 
 
@@ -56,20 +59,22 @@ def _parse_crop_dimensions(crop_expr: str) -> tuple[int, int] | None:
         return None
 
 
-def estimate_wavelet_mad_sigma(
+def _analyze_native_gray_frames(
     path: Path,
     width: int,
     height: int,
     duration: float,
     num_frames: int = 5,
     stride: int = 4,
-) -> float:
-    """Estimate native-resolution luma noise sigma via 2D Haar diagonal subband (HH1) MAD."""
+) -> tuple[float, float, float]:
+    """Extract active-region Wavelet-MAD noise sigma, spatial gradient energy, and flat-region ratio."""
     if width < 16 or height < 16:
-        return 0.0
+        return 0.0, 0.0, 0.0
 
     timestamps = _sample_timestamps(duration, count=num_frames, segment_len=1.0)
     sigmas: list[float] = []
+    grad_means: list[float] = []
+    flat_ratios: list[float] = []
 
     with tempfile.TemporaryDirectory() as td:
         td_path = Path(td)
@@ -101,32 +106,89 @@ def estimate_wavelet_mad_sigma(
             if len(buf) < width * height:
                 continue
 
-            # 2D Haar HH1 diagonal detail: ((I00 - I01) - (I10 - I11)) / 2
-            hh_abs: list[float] = []
-            for y in range(0, height - 1, stride):
+            hh_all: list[float] = []
+            hh_active: list[float] = []
+            grads: list[float] = []
+            flat_cnt = 0
+
+            for y in range(1, height - 1, stride):
+                r_prev = (y - 1) * width
                 r0 = y * width
                 r1 = (y + 1) * width
-                for x in range(0, width - 1, stride):
-                    val = ((buf[r0 + x] - buf[r0 + x + 1]) - (buf[r1 + x] - buf[r1 + x + 1])) * 0.5
-                    hh_abs.append(abs(val))
+                for x in range(1, width - 1, stride):
+                    p00 = buf[r0 + x]
+                    p01 = buf[r0 + x + 1]
+                    p10 = buf[r1 + x]
+                    p11 = buf[r1 + x + 1]
 
-            if hh_abs:
-                mad = statistics.median(hh_abs)
+                    # Spatial gradient (L1 central difference)
+                    gx = abs(p01 - buf[r0 + x - 1])
+                    gy = abs(p10 - buf[r_prev + x])
+                    g = (gx + gy) * 0.5
+                    grads.append(g)
+                    if g <= 2.0:
+                        flat_cnt += 1
+
+                    # 2D Haar HH1 diagonal detail: ((I00 - I01) - (I10 - I11)) / 2
+                    hh = abs(((p00 - p01) - (p10 - p11)) * 0.5)
+                    hh_all.append(hh)
+                    # Exclude dead DCT-quantized flat blocks (act==0) & hard object edges (act>24)
+                    act = abs(p00 - p01) + abs(p00 - p10)
+                    if 1 <= act <= 24:
+                        hh_active.append(hh)
+
+            if grads:
+                grad_means.append(statistics.mean(grads))
+                flat_ratios.append(flat_cnt / len(grads))
+
+            sample_hh = hh_active if len(hh_active) >= 64 else hh_all
+            if sample_hh:
+                mad = statistics.median(sample_hh)
                 sigmas.append(mad / 0.6745)
 
-    if not sigmas:
-        return 0.0
-    return round(statistics.median(sigmas), 2)
+    sigma_val = round(statistics.median(sigmas), 2) if sigmas else 0.0
+    spatial_val = round(statistics.mean(grad_means), 2) if grad_means else 0.0
+    flat_val = round(statistics.mean(flat_ratios), 3) if flat_ratios else 0.0
+    return sigma_val, spatial_val, flat_val
+
+
+def estimate_wavelet_mad_sigma(
+    path: Path,
+    width: int,
+    height: int,
+    duration: float,
+    num_frames: int = 5,
+    stride: int = 4,
+) -> float:
+    """Estimate native-resolution luma noise sigma via 2D Haar diagonal subband (HH1) MAD."""
+    sigma, _, _ = _analyze_native_gray_frames(
+        path, width, height, duration, num_frames=num_frames, stride=stride
+    )
+    return sigma
 
 
 def classify_content(
     ydif_mean: float,
     ydif_median: float,
     duplicate_ratio: float,
-) -> Literal["screen", "low_motion", "live"]:
-    """Classify source into screen recording, low-motion static shot, or live-action."""
+    *,
+    flat_ratio: float = 0.0,
+    spatial_energy: float = 0.0,
+    sat_mean: float = 0.0,
+    noise_sigma: float = 0.0,
+) -> Literal["screen", "anime", "low_motion", "live"]:
+    """Classify source into screen recording, 2D anime, low-motion static shot, or live-action."""
     if duplicate_ratio >= 0.50 and ydif_median < 0.5:
         return "screen"
+    # 2D cel animation signature: large flat fills + crisp outlines + rich chroma + stepped 2s/3s cadence
+    if (
+        flat_ratio >= 0.68
+        and spatial_energy >= 4.5
+        and sat_mean >= 52.0
+        and noise_sigma < 2.5
+        and 0.12 <= duplicate_ratio < 0.65
+    ):
+        return "anime"
     if ydif_median < 1.5 and ydif_mean < 3.0:
         return "low_motion"
     return "live"
@@ -168,6 +230,7 @@ def run_triage(info: VideoInfo) -> TriageReport:
 
     ydifs: list[float] = []
     yavgs: list[float] = []
+    sats: list[float] = []
     crops: list[str] = []
     sc_count = 0
     sampled_seconds = 0.0
@@ -180,7 +243,8 @@ def run_triage(info: VideoInfo) -> TriageReport:
     vf_chain = (
         f"{vf_prefix}fps=2,scale=640:-2,signalstats,"
         "metadata=print:key=lavfi.signalstats.YDIF,"
-        "metadata=print:key=lavfi.signalstats.YAVG,scdet=threshold=10"
+        "metadata=print:key=lavfi.signalstats.YAVG,"
+        "metadata=print:key=lavfi.signalstats.SATAVG,scdet=threshold=10"
     )
 
     for ss in timestamps:
@@ -204,8 +268,13 @@ def run_triage(info: VideoInfo) -> TriageReport:
         ]
         res = subprocess.run(cmd, capture_output=True, text=True, check=False)
         text = res.stderr
-        ydifs.extend(float(m) for m in re.findall(r"lavfi\.signalstats\.YDIF=([0-9.]+)", text))
+        seg_ydifs = [float(m) for m in re.findall(r"lavfi\.signalstats\.YDIF=([0-9.]+)", text)]
+        # Drop the very first frame of each segment (signalstats emits YDIF=0.0 with no prior frame)
+        if len(seg_ydifs) > 1 and seg_ydifs[0] == 0.0:
+            seg_ydifs = seg_ydifs[1:]
+        ydifs.extend(seg_ydifs)
         yavgs.extend(float(m) for m in re.findall(r"lavfi\.signalstats\.YAVG=([0-9.]+)", text))
+        sats.extend(float(m) for m in re.findall(r"lavfi\.signalstats\.SATAVG=([0-9.]+)", text))
         crops.extend(re.findall(r"crop=([0-9]+:[0-9]+:[0-9]+:[0-9]+)", text))
         sc_count += len(re.findall(r"lavfi\.scd\.score:\s*([0-9.]+)", text))
         if run_idet:
@@ -257,10 +326,19 @@ def run_triage(info: VideoInfo) -> TriageReport:
                 if black_bar_ratio >= 0.05:
                     detected_crop = top_crop
 
-    noise_sigma = estimate_wavelet_mad_sigma(
+    sat_mean = round(statistics.mean(sats), 1) if sats else 0.0
+    noise_sigma, spatial_energy, flat_ratio = _analyze_native_gray_frames(
         info.path, eff_w, eff_h, info.duration
     )
-    detected_content = classify_content(ydif_mean, ydif_median, dup_ratio)
+    detected_content = classify_content(
+        ydif_mean,
+        ydif_median,
+        dup_ratio,
+        flat_ratio=flat_ratio,
+        spatial_energy=spatial_energy,
+        sat_mean=sat_mean,
+        noise_sigma=noise_sigma,
+    )
 
     return TriageReport(
         ydif_mean=ydif_mean,
@@ -269,6 +347,9 @@ def run_triage(info: VideoInfo) -> TriageReport:
         duplicate_ratio=dup_ratio,
         scene_cuts_per_min=cuts_per_min,
         noise_sigma=noise_sigma,
+        spatial_energy=spatial_energy,
+        flat_ratio=flat_ratio,
+        sat_mean=sat_mean,
         yavg_mean=yavg_mean,
         dark_frame_ratio=dark_frame_ratio,
         detected_crop=detected_crop,

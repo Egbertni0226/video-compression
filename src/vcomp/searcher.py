@@ -58,8 +58,8 @@ def compute_xpsnr(distorted_path: Path, reference_path: Path) -> float:
     # NOTE: FFmpeg 9.1 on arm64 exhibits broken XPSNR values when fed yuv420p10le directly;
     # converting both inputs to yuv420p strictly for scoring produces accurate dB readings.
     lavfi = (
-        "[0:v]settb=AVTB,setpts=N/FRAME_RATE/TB,format=yuv420p[r];"
-        "[1:v]settb=AVTB,setpts=N/FRAME_RATE/TB,format=yuv420p[d];"
+        "[0:v]settb=AVTB,setpts=N/(24*TB),format=yuv420p[r];"
+        "[1:v]settb=AVTB,setpts=N/(24*TB),format=yuv420p[d];"
         "[r][d]xpsnr"
     )
     cmd = [
@@ -96,8 +96,8 @@ def _compute_sample_vmaf(
     log_path = tmp_dir / f"vmaf_{distorted_path.stem}.json"
     safe_log = str(log_path).replace("\\", "/").replace(":", "\\:")
     lavfi = (
-        "[0:v]settb=AVTB,setpts=N/FRAME_RATE/TB[d];"
-        "[1:v]settb=AVTB,setpts=N/FRAME_RATE/TB[r];"
+        "[0:v]settb=AVTB,setpts=N/(24*TB)[d];"
+        "[1:v]settb=AVTB,setpts=N/(24*TB)[r];"
         f"[d][r]libvmaf=log_fmt=json:log_path='{safe_log}':n_threads={threads}:n_subsample={n_subsample}"
     )
     cmd = [
@@ -184,10 +184,15 @@ def search_optimal_crf(
 
     # Fast Preset-8 short-clip proxy mode (30s..300s) vs standard distributed mode (>= 300s)
     short_clip_mode = info.duration < 300.0
-    eff_samples = sample_count if sample_count is not None else (2 if short_clip_mode else 3)
+    default_samples = plan.recommended_samples or (2 if short_clip_mode else 3)
+    eff_samples = sample_count if sample_count is not None else default_samples
     eff_seg_sec = sample_seconds if sample_seconds is not None else (3.0 if short_clip_mode else 5.0)
     eff_rounds = max_rounds if max_rounds is not None else (3 if short_clip_mode else 4)
-    probe_preset = str(max(cfg.preset, 8 if short_clip_mode else 6))
+    probe_preset_int = max(cfg.preset, 8 if short_clip_mode else 6)
+    probe_preset = str(probe_preset_int)
+    # Fast proxy presets (e.g. Preset 8 vs final Preset 4) produce ~10-15% larger bitstreams at the same CRF
+    preset_gap = probe_preset_int - cfg.preset
+    proxy_size_factor = 0.90 if preset_gap >= 4 else (0.95 if preset_gap >= 2 else 1.0)
 
     svt_params = format_ffmpeg_svtav1_params(
         build_svtav1_params(cfg, fps=info.fps, info=info)
@@ -313,7 +318,11 @@ def search_optimal_crf(
             scores = [sc for _, sc in sample_results]
 
             avg_score = round(sum(scores) / len(scores), 2)
-            est_vid_mb = (total_bytes / (1024.0 * 1024.0)) * (info.duration / total_sample_sec)
+            est_vid_mb = (
+                (total_bytes / (1024.0 * 1024.0))
+                * (info.duration / total_sample_sec)
+                * proxy_size_factor
+            )
             est_full_mb = round(est_vid_mb + est_audio_mb, 2)
             est_pct = round((est_full_mb / orig_mb) * 100.0, 1)
             pt = ProbePoint(

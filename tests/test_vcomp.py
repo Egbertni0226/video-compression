@@ -16,7 +16,7 @@ from vcomp.config import (
 from vcomp.encoders.av1an_av1 import build_av1an_command
 from vcomp.encoders.ffmpeg_av1 import build_ffmpeg_command
 from vcomp.planner import build_adaptive_plan
-from vcomp.probe import VideoInfo, _parse_side_data, discover_videos, should_skip
+from vcomp.probe import VideoInfo, _detect_true_vfr, _parse_side_data, discover_videos, should_skip
 from vcomp.profiles import (
     build_audio_args,
     build_color_args,
@@ -184,6 +184,18 @@ def test_resolve_output_path_and_discovery(tmp_path: Path) -> None:
 
 def test_triage_classify_content() -> None:
     assert classify_content(ydif_mean=0.2, ydif_median=0.05, duplicate_ratio=0.75) == "screen"
+    assert (
+        classify_content(
+            ydif_mean=6.0,
+            ydif_median=2.5,
+            duplicate_ratio=0.35,
+            flat_ratio=0.76,
+            spatial_energy=6.2,
+            sat_mean=64.0,
+            noise_sigma=0.7,
+        )
+        == "anime"
+    )
     assert classify_content(ydif_mean=0.63, ydif_median=0.40, duplicate_ratio=0.10) == "low_motion"
     assert classify_content(ydif_mean=18.34, ydif_median=13.28, duplicate_ratio=0.0) == "live"
 
@@ -232,8 +244,8 @@ def test_adaptive_planner_short_clip_routes_to_fast_search_and_dark_enables_vb()
     assert plan_bright.effective_config.film_grain == 0
     assert plan_bright.effective_config.enable_variance_boost is False
     assert plan_bright.effective_config.tune == 5
-    # 544p short_edge <= 600 adds +4 CRF to balanced base 34 -> 38
-    assert plan_bright.effective_config.crf == 38
+    # 544p short_edge <= 600 (+3) + tune=5 offset (+4) added to balanced base 34 -> 41
+    assert plan_bright.effective_config.crf == 41
 
     # Ultra-short 15s dark archival clip -> Paradigm A, tune=0, VB=True
     info_15s = _sample_info(duration=15.0, width=1080, height=1920)
@@ -445,3 +457,73 @@ def test_p0_interlace_vfr_rotation_and_mkv_subtitles() -> None:
     ff_mp4 = build_ffmpeg_command(Path("in.ts"), Path("out.mp4"), ts_info, mp4_cfg)
     assert "0:s?" not in ff_mp4
     assert "-map_chapters" in ff_mp4
+
+
+def test_refactored_planner_bpp_mono_silence_spatial_and_vfr_guards() -> None:
+    # 1. True VFR filter rejects 90kHz muxer clock & progressive 2x field tick rate
+    assert _detect_true_vfr(29.306, 90000.0, "progressive") is False
+    assert _detect_true_vfr(29.97, 59.94, "progressive") is False
+    assert _detect_true_vfr(24.896, 30.0, "progressive") is True
+
+    # 2. Sub-2% macroblock padding SAR (608x1080 SAR 1215:1216) is not flagged as anamorphic
+    pad_sar_info = _sample_info(width=608, height=1080, sar="1215:1216")
+    assert pad_sar_info.is_anamorphic is False
+
+    # 3. Ultra-low-BPP 60fps H.264 UGC + mono audio -> relaxed VMAF target, mono 40k Opus, higher initial CRF
+    low_bpp_mono = _sample_info(
+        duration=61.6,
+        width=1072,
+        height=1920,
+        fps=59.94,
+        video_codec="h264",
+        video_bitrate_kbps=2113.0,
+        audio_bitrate_kbps=128.0,
+        audio_channels=1,
+    )
+    assert low_bpp_mono.bpp < 0.02
+    tr_ugc = TriageReport(
+        ydif_mean=10.5,
+        ydif_median=10.1,
+        ydif_max=45.0,
+        scene_cuts_per_min=15.0,
+        spatial_energy=5.3,
+        flat_ratio=0.55,
+    )
+    plan_ugc = build_adaptive_plan(
+        low_bpp_mono,
+        tr_ugc,
+        VcompConfig(mode=CompressionMode.AUTO, quality_tier=QualityTier.BALANCED),
+    )
+    assert plan_ugc.target_vmaf == 92.3
+    assert plan_ugc.recommended_samples == 3
+    assert plan_ugc.effective_config.audio_bitrate_kbps == 40
+    assert plan_ugc.effective_config.crf == 45  # 34 + 4(tune5) + 2(60fps) + 5(ultra-low BPP)
+    assert build_audio_args(low_bpp_mono, plan_ugc.effective_config) == [
+        "-c:a",
+        "libopus",
+        "-ac",
+        "1",
+        "-b:a",
+        "40k",
+    ]
+
+    # 4. Near-silent 2kbps audio track must not be bloated to 32-64k
+    silent_track_info = _sample_info(audio_bitrate_kbps=2.0, audio_channels=2)
+    plan_silent = build_adaptive_plan(silent_track_info, TriageReport(), VcompConfig())
+    assert plan_silent.effective_config.audio_bitrate_kbps == 16
+
+    # 5. Auto-detected anime routes to ContentType.ANIME -> tune=0, FGS=0, variance_boost=True
+    tr_anime = TriageReport(
+        ydif_mean=6.0,
+        ydif_median=2.5,
+        duplicate_ratio=0.35,
+        flat_ratio=0.76,
+        spatial_energy=6.2,
+        sat_mean=64.0,
+        detected_content="anime",
+    )
+    plan_anime = build_adaptive_plan(_sample_info(duration=120.0), tr_anime, VcompConfig())
+    assert plan_anime.effective_config.content_type == ContentType.ANIME
+    assert plan_anime.effective_config.tune == 0
+    assert plan_anime.effective_config.film_grain == 0
+    assert plan_anime.effective_config.enable_variance_boost is True

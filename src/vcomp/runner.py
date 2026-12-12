@@ -140,8 +140,9 @@ def compress_single(
         triage = run_triage(info)
         console.print(
             f"[dim]     完成 ({triage.elapsed_seconds:.2f}s): "
-            f"YDIF均值={triage.ydif_mean}, 中位={triage.ydif_median}, "
-            f"噪点σ={triage.noise_sigma}, 画像={triage.detected_content}[/dim]"
+            f"YDIF中位={triage.ydif_median}, 空间梯度={triage.spatial_energy}, "
+            f"平坦区={triage.flat_ratio*100:.0f}%, 噪点σ={triage.noise_sigma}, "
+            f"切镜={triage.scene_cuts_per_min}/m, 画像={triage.detected_content}[/dim]"
         )
         plan = build_adaptive_plan(info, triage, config, user_overrides=user_overrides)
         _print_decision_trace(plan, console)
