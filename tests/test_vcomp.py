@@ -16,9 +16,10 @@ from vcomp.config import (
 from vcomp.encoders.av1an_av1 import build_av1an_command
 from vcomp.encoders.ffmpeg_av1 import build_ffmpeg_command
 from vcomp.planner import build_adaptive_plan
-from vcomp.probe import VideoInfo, discover_videos, should_skip
+from vcomp.probe import VideoInfo, _parse_side_data, discover_videos, should_skip
 from vcomp.profiles import (
     build_audio_args,
+    build_color_args,
     build_svtav1_params,
     build_video_filter_args,
     compute_keyint_frames,
@@ -26,7 +27,7 @@ from vcomp.profiles import (
     format_ffmpeg_svtav1_params,
 )
 from vcomp.runner import resolve_output_path
-from vcomp.triage import TriageReport, classify_content
+from vcomp.triage import TriageReport, _needs_idet_check, _parse_idet_counts, classify_content
 
 
 def _sample_info(**overrides: object) -> VideoInfo:
@@ -320,3 +321,127 @@ def test_ram_adaptive_concurrency_scaling() -> None:
     assert cfg.resolved_probe_parallelism(ram_gb=32.0, pixels=px_4k) == 2
     assert cfg.resolved_workers(ram_gb=32.0, pixels=px_1080) >= 2
     assert cfg.resolved_workers(ram_gb=32.0, pixels=px_4k) <= 4
+
+
+def test_p0_hdr_metadata_passthrough_and_variance_boost() -> None:
+    fake_stream = {
+        "side_data_list": [
+            {"side_data_type": "Display Matrix", "rotation": -90},
+            {
+                "side_data_type": "Mastering display metadata",
+                "green_x": "13250/50000",
+                "green_y": "34500/50000",
+                "blue_x": "7500/50000",
+                "blue_y": "3000/50000",
+                "red_x": "34000/50000",
+                "red_y": "16000/50000",
+                "white_point_x": "15635/50000",
+                "white_point_y": "16450/50000",
+                "max_luminance": "10000000/10000",
+                "min_luminance": "50/10000",
+            },
+            {
+                "side_data_type": "Content light level metadata",
+                "max_content": 1000,
+                "max_average": 400,
+            },
+        ]
+    }
+    rot, mdcv, cll = _parse_side_data(fake_stream)
+    assert rot == 270
+    assert mdcv == "G(0.2650,0.6900)B(0.1500,0.0600)R(0.6800,0.3200)WP(0.3127,0.3290)L(1000.0000,0.0050)"
+    assert cll == "1000,400"
+
+    hdr_info = _sample_info(
+        width=3840,
+        height=2160,
+        rotation=rot,
+        is_hdr=True,
+        color_primaries="bt2020",
+        color_transfer="smpte2084",
+        color_space="bt2020nc",
+        color_range="tv",
+        mastering_display=mdcv,
+        content_light=cll,
+    )
+    assert hdr_info.display_width == 2160
+    assert hdr_info.display_height == 3840
+    assert hdr_info.bpp > 0
+
+    triage = TriageReport(ydif_mean=8.0, ydif_median=6.0, yavg_mean=130.0, dark_frame_ratio=0.05)
+    plan = build_adaptive_plan(hdr_info, triage, VcompConfig(mode=CompressionMode.AUTO))
+    assert plan.effective_config.enable_variance_boost is True
+    assert any(t.knob == "color / HDR" for t in plan.traces)
+
+    svt_params = build_svtav1_params(plan.effective_config, fps=hdr_info.fps, info=hdr_info)
+    assert svt_params["color-primaries"] == "9"
+    assert svt_params["transfer-characteristics"] == "16"
+    assert svt_params["matrix-coefficients"] == "9"
+    assert svt_params["color-range"] == "0"
+    assert svt_params["mastering-display"] == mdcv
+    assert svt_params["content-light"] == "1000,400"
+
+    color_args = build_color_args(hdr_info)
+    assert color_args == [
+        "-color_primaries",
+        "bt2020",
+        "-color_trc",
+        "smpte2084",
+        "-colorspace",
+        "bt2020nc",
+        "-color_range",
+        "tv",
+    ]
+
+
+def test_p0_interlace_vfr_rotation_and_mkv_subtitles() -> None:
+    ts_info = _sample_info(
+        path=Path("/tmp/broadcast.ts"),
+        width=1920,
+        height=1080,
+        rotation=90,
+        sar="4:3",
+        fps=24.3,
+        r_fps=30.0,
+        is_vfr=True,
+        field_order="tt",
+        subtitle_streams=["ass"],
+        has_chapters=True,
+    )
+    assert ts_info.is_anamorphic is True
+    assert _needs_idet_check(ts_info) is True
+    assert _parse_idet_counts("Multi frame detection: TFF: 120 BFF: 2 Progressive: 5") == (120, 2, 5)
+
+    triage = TriageReport(
+        ydif_mean=6.0,
+        ydif_median=5.0,
+        is_interlaced=True,
+        interlace_scan_type="tff",
+        detected_crop="1080:1600:0:160",
+        black_bar_ratio=0.16,
+    )
+    cfg = VcompConfig(
+        mode=CompressionMode.AUTO,
+        container=ContainerFormat.MKV,
+        max_resolution="720",
+    )
+    plan = build_adaptive_plan(ts_info, triage, cfg)
+    assert plan.effective_config.deinterlace is True
+    assert plan.effective_config.preserve_vfr is True
+
+    vf_args = build_video_filter_args(plan.effective_config, info=ts_info)
+    # bwdif must precede crop; rotated 1080x1920 portrait scales width to 720
+    assert vf_args[0] == "-vf"
+    assert vf_args[1].startswith("bwdif=mode=send_frame,crop=1080:1600:0:160,scale=720:-2:")
+    assert "-fps_mode" in vf_args and "passthrough" in vf_args
+
+    ff_mkv = build_ffmpeg_command(Path("in.ts"), Path("out.mkv"), ts_info, plan.effective_config)
+    assert "-map" in ff_mkv and "0:s?" in ff_mkv
+    assert "-c:s" in ff_mkv and "copy" in ff_mkv
+    assert "-map_chapters" in ff_mkv
+
+    # MP4 container preserves chapters but does not blindly copy ASS subtitles
+    mp4_cfg = plan.effective_config.model_copy(update={"container": ContainerFormat.MP4})
+    ff_mp4 = build_ffmpeg_command(Path("in.ts"), Path("out.mp4"), ts_info, mp4_cfg)
+    assert "0:s?" not in ff_mp4
+    assert "-map_chapters" in ff_mp4

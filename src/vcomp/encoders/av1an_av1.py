@@ -61,7 +61,7 @@ def build_av1an_command(
     config: VcompConfig,
 ) -> list[str]:
     """Construct the Av1an command for per-shot target quality AV1 encoding."""
-    video_params = format_av1an_svtav1_params(config, fps=info.fps)
+    video_params = format_av1an_svtav1_params(config, fps=info.fps, info=info)
     audio_args_str = " ".join(build_audio_args(info, config))
 
     cmd = [

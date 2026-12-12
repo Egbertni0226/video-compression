@@ -29,6 +29,8 @@ class TriageReport(BaseModel):
     dark_frame_ratio: float = 0.0
     detected_crop: str | None = None
     black_bar_ratio: float = 0.0
+    is_interlaced: bool = False
+    interlace_scan_type: Literal["progressive", "tff", "bff", "unknown"] = "progressive"
     detected_content: Literal["screen", "low_motion", "live"] = "live"
     elapsed_seconds: float = 0.0
 
@@ -130,8 +132,35 @@ def classify_content(
     return "live"
 
 
+_INTERLACE_SUSPECT_EXTS = {".ts", ".avi", ".mkv", ".mov", ".m2ts", ".vob", ".mpg", ".mpeg"}
+
+
+def _needs_idet_check(info: VideoInfo) -> bool:
+    """Decide whether to piggyback FFmpeg idet filter on the triage pass."""
+    if info.field_order in ("tt", "bb", "tb", "bt"):
+        return True
+    if info.field_order == "progressive":
+        return False
+    return info.path.suffix.lower() in _INTERLACE_SUSPECT_EXTS
+
+
+def _parse_idet_counts(stderr_text: str) -> tuple[int, int, int]:
+    """Parse Multi frame detection TFF/BFF/Progressive totals from FFmpeg idet stderr."""
+    tff_total = 0
+    bff_total = 0
+    prog_total = 0
+    for m in re.finditer(
+        r"Multi frame detection:\s*TFF:\s*(\d+)\s+BFF:\s*(\d+)\s+Progressive:\s*(\d+)",
+        stderr_text,
+    ):
+        tff_total += int(m.group(1))
+        bff_total += int(m.group(2))
+        prog_total += int(m.group(3))
+    return tff_total, bff_total, prog_total
+
+
 def run_triage(info: VideoInfo) -> TriageReport:
-    """Run fast multi-segment triage (YDIF, cropdetect, scdet) + Wavelet-MAD noise sigma."""
+    """Run fast multi-segment triage (YDIF, cropdetect, scdet, optional idet) + Wavelet-MAD noise sigma."""
     t0 = time.perf_counter()
 
     seg_len = min(15.0, max(3.0, info.duration))
@@ -142,6 +171,17 @@ def run_triage(info: VideoInfo) -> TriageReport:
     crops: list[str] = []
     sc_count = 0
     sampled_seconds = 0.0
+    run_idet = _needs_idet_check(info)
+    idet_tff = 0
+    idet_bff = 0
+    idet_prog = 0
+
+    vf_prefix = "idet,cropdetect=24:2:0," if run_idet else "cropdetect=24:2:0,"
+    vf_chain = (
+        f"{vf_prefix}fps=2,scale=640:-2,signalstats,"
+        "metadata=print:key=lavfi.signalstats.YDIF,"
+        "metadata=print:key=lavfi.signalstats.YAVG,scdet=threshold=10"
+    )
 
     for ss in timestamps:
         actual_t = min(seg_len, max(1.0, info.duration - ss)) if info.duration > 0 else seg_len
@@ -157,9 +197,7 @@ def run_triage(info: VideoInfo) -> TriageReport:
             str(info.path),
             "-an",
             "-vf",
-            "cropdetect=24:2:0,fps=2,scale=640:-2,signalstats,"
-            "metadata=print:key=lavfi.signalstats.YDIF,"
-            "metadata=print:key=lavfi.signalstats.YAVG,scdet=threshold=10",
+            vf_chain,
             "-f",
             "null",
             "-",
@@ -170,6 +208,22 @@ def run_triage(info: VideoInfo) -> TriageReport:
         yavgs.extend(float(m) for m in re.findall(r"lavfi\.signalstats\.YAVG=([0-9.]+)", text))
         crops.extend(re.findall(r"crop=([0-9]+:[0-9]+:[0-9]+:[0-9]+)", text))
         sc_count += len(re.findall(r"lavfi\.scd\.score:\s*([0-9.]+)", text))
+        if run_idet:
+            tff_c, bff_c, prog_c = _parse_idet_counts(text)
+            idet_tff += tff_c
+            idet_bff += bff_c
+            idet_prog += prog_c
+
+    # Interlacing verdict: combine idet visual scan with ffprobe field_order hint
+    interlaced_frames = idet_tff + idet_bff
+    is_interlaced = False
+    interlace_scan_type: Literal["progressive", "tff", "bff", "unknown"] = "progressive"
+    if run_idet and interlaced_frames >= 10 and interlaced_frames > idet_prog:
+        is_interlaced = True
+        interlace_scan_type = "tff" if idet_tff >= idet_bff else "bff"
+    elif info.field_order in ("tt", "tb", "bb", "bt") and idet_prog <= interlaced_frames * 2:
+        is_interlaced = True
+        interlace_scan_type = "tff" if info.field_order in ("tt", "tb") else "bff"
 
     # Drop the very first YDIF=0 per segment if needed, compute robust stats
     ydif_mean = round(statistics.mean(ydifs), 2) if ydifs else 0.0
@@ -187,22 +241,24 @@ def run_triage(info: VideoInfo) -> TriageReport:
     )
 
     # Conservative multi-point black bar crop consensus (>= 85% agreement & >= 5% bar area)
+    # Use display dimensions because FFmpeg auto-rotates frames before -vf cropdetect.
+    eff_w, eff_h = info.display_width, info.display_height
     detected_crop: str | None = None
     black_bar_ratio = 0.0
-    if crops and info.width > 0 and info.height > 0:
+    if crops and eff_w > 0 and eff_h > 0:
         top_crop, top_cnt = Counter(crops).most_common(1)[0]
         agreement = top_cnt / len(crops)
         dims = _parse_crop_dimensions(top_crop)
         if agreement >= 0.85 and dims is not None:
             cw, ch = dims
-            if cw > 0 and ch > 0 and (cw < info.width or ch < info.height):
-                area_ratio = 1.0 - (cw * ch) / (info.width * info.height)
+            if cw > 0 and ch > 0 and (cw < eff_w or ch < eff_h):
+                area_ratio = 1.0 - (cw * ch) / (eff_w * eff_h)
                 black_bar_ratio = round(max(0.0, area_ratio), 3)
                 if black_bar_ratio >= 0.05:
                     detected_crop = top_crop
 
     noise_sigma = estimate_wavelet_mad_sigma(
-        info.path, info.width, info.height, info.duration
+        info.path, eff_w, eff_h, info.duration
     )
     detected_content = classify_content(ydif_mean, ydif_median, dup_ratio)
 
@@ -217,6 +273,8 @@ def run_triage(info: VideoInfo) -> TriageReport:
         dark_frame_ratio=dark_frame_ratio,
         detected_crop=detected_crop,
         black_bar_ratio=black_bar_ratio,
+        is_interlaced=is_interlaced,
+        interlace_scan_type=interlace_scan_type,
         detected_content=detected_content,
         elapsed_seconds=round(time.perf_counter() - t0, 2),
     )

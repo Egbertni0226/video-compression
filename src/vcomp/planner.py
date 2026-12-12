@@ -236,15 +236,21 @@ def build_adaptive_plan(
         )
     )
 
-    # 3a-2. Data-driven variance-boost: only enable for archival, anime, or dark/low-light scenes
+    # 3a-2. Data-driven variance-boost: enable for archival, anime, HDR, or dark/low-light scenes
     is_dark_scene = triage.dark_frame_ratio >= 0.30 or triage.yavg_mean < 85.0
-    if base_config.quality_tier == QualityTier.ARCHIVAL or content_type == ContentType.ANIME or is_dark_scene:
+    if (
+        base_config.quality_tier == QualityTier.ARCHIVAL
+        or content_type == ContentType.ANIME
+        or info.is_hdr
+        or is_dark_scene
+    ):
         enable_vb = True
-        vb_reason = (
-            f"暗场占比 {triage.dark_frame_ratio*100:.0f}% / 平均亮度 {triage.yavg_mean:.0f}"
-            if is_dark_scene
-            else f"{base_config.quality_tier.value}/{content_type.value} 保护暗部与渐变防色带"
-        )
+        if info.is_hdr:
+            vb_reason = "HDR 宽动态范围码值跨度大，强制开启 variance-boost 防止暗部色带"
+        elif is_dark_scene:
+            vb_reason = f"暗场占比 {triage.dark_frame_ratio*100:.0f}% / 平均亮度 {triage.yavg_mean:.0f}"
+        else:
+            vb_reason = f"{base_config.quality_tier.value}/{content_type.value} 保护暗部与渐变防色带"
     else:
         enable_vb = False
         vb_reason = (
@@ -261,6 +267,51 @@ def build_adaptive_plan(
             reason=vb_reason,
         )
     )
+
+    # 3a-3. Color / HDR metadata passthrough trace
+    if info.is_hdr or info.color_primaries or info.color_transfer or info.color_space or info.color_range:
+        color_parts = [
+            p
+            for p in (
+                info.color_primaries,
+                info.color_transfer,
+                info.color_space,
+                info.color_range,
+            )
+            if p
+        ]
+        hdr_extra = []
+        if info.mastering_display:
+            hdr_extra.append("MDCV")
+        if info.content_light:
+            hdr_extra.append(f"CLL={info.content_light}")
+        color_desc = " / ".join(color_parts) if color_parts else "HDR"
+        if hdr_extra:
+            color_desc += f" + {', '.join(hdr_extra)}"
+        traces.append(
+            DecisionEntry(
+                knob="color / HDR",
+                value=color_desc,
+                owner="vcomp_heuristic",
+                layer="Layer 3",
+                reason="完整透传源片色彩空间与 HDR 静态元数据，防止压后发灰或偏色",
+            )
+        )
+
+    # 3a-4. Interlacing protection (AV1 only supports progressive frames)
+    if triage.is_interlaced:
+        updates["deinterlace"] = True
+        traces.append(
+            DecisionEntry(
+                knob="deinterlace",
+                value=f"bwdif ({triage.interlace_scan_type.upper()})",
+                owner="vcomp_heuristic",
+                layer="Layer 3",
+                reason="检出隔行扫描片源，AV1 不支持隔行编码，前置 bwdif 去隔行防拉丝",
+            )
+        )
+    else:
+        updates["deinterlace"] = False
 
     # 3b. Auto-crop black bars
     if base_config.auto_crop and triage.detected_crop:
@@ -286,9 +337,10 @@ def build_adaptive_plan(
             )
         )
 
-    # 3c. Screen VFR deduplication
+    # 3c. Screen VFR deduplication / source VFR timestamp preservation
     if content_type == ContentType.SCREEN and triage.duplicate_ratio >= 0.50:
         updates["screen_vfr"] = True
+        updates["preserve_vfr"] = False
         updates["scm"] = 1
         traces.append(
             DecisionEntry(
@@ -301,6 +353,19 @@ def build_adaptive_plan(
         )
     else:
         updates["screen_vfr"] = False
+        if info.is_vfr:
+            updates["preserve_vfr"] = True
+            traces.append(
+                DecisionEntry(
+                    knob="vfr",
+                    value="-fps_mode passthrough",
+                    owner="vcomp_heuristic",
+                    layer="Layer 3",
+                    reason=f"检测到可变帧率源 (avg={info.fps} vs r={info.r_fps} fps)，透传时间戳防音画漂移",
+                )
+            )
+        else:
+            updates["preserve_vfr"] = False
 
     # 3d. Audio tier & anti-upsampling guardrail
     if not info.has_audio:
@@ -348,10 +413,10 @@ def build_adaptive_plan(
             )
         )
 
-    # 3e. Resolution-aware + content-aware initial CRF estimate
+    # 3e. Resolution-aware + content-aware initial CRF estimate (using display dimensions)
     crf_adj = 0
-    if info.width > 0 and info.height > 0:
-        short_edge = min(info.width, info.height)
+    if info.display_width > 0 and info.display_height > 0:
+        short_edge = min(info.display_width, info.display_height)
         if short_edge <= 600:
             crf_adj += 4
         elif short_edge <= 800:

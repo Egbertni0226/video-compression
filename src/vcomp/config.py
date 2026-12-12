@@ -166,6 +166,14 @@ class VcompConfig(BaseModel):
         default=False,
         description="Drop duplicate frames with mpdecimate VFR when content_type is screen",
     )
+    deinterlace: bool = Field(
+        default=False,
+        description="Apply bwdif deinterlacing before encoding interlaced sources",
+    )
+    preserve_vfr: bool = Field(
+        default=False,
+        description="Preserve source VFR timestamps via -fps_mode passthrough",
+    )
 
     # Workflow / safety options
     output_dir: str | None = Field(

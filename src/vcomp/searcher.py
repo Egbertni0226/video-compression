@@ -21,7 +21,12 @@ from vcomp.encoders.ffmpeg_av1 import ProcessCallback, popen_group_kwargs, termi
 
 from vcomp.planner import AdaptivePlan, detect_system_ram_gb
 from vcomp.probe import VideoInfo
-from vcomp.profiles import build_svtav1_params, build_video_filter_args, format_ffmpeg_svtav1_params
+from vcomp.profiles import (
+    build_color_args,
+    build_svtav1_params,
+    build_video_filter_args,
+    format_ffmpeg_svtav1_params,
+)
 from vcomp.triage import _sample_timestamps
 
 
@@ -184,8 +189,11 @@ def search_optimal_crf(
     eff_rounds = max_rounds if max_rounds is not None else (3 if short_clip_mode else 4)
     probe_preset = str(max(cfg.preset, 8 if short_clip_mode else 6))
 
-    svt_params = format_ffmpeg_svtav1_params(build_svtav1_params(cfg, fps=info.fps))
+    svt_params = format_ffmpeg_svtav1_params(
+        build_svtav1_params(cfg, fps=info.fps, info=info)
+    )
     vf_args = build_video_filter_args(cfg, info=info)
+    color_args = build_color_args(info)
     ram_gb = detect_system_ram_gb()
     probe_workers = cfg.resolved_probe_parallelism(ram_gb=ram_gb, pixels=info.pixels)
 
@@ -281,6 +289,7 @@ def search_optimal_crf(
                     str(crf_val),
                     "-svtav1-params",
                     svt_params,
+                    *color_args,
                     str(out),
                 ]
                 _run_cancellable(enc_cmd)

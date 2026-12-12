@@ -15,6 +15,7 @@ from vcomp.config import ContainerFormat, VcompConfig
 from vcomp.probe import VideoInfo
 from vcomp.profiles import (
     build_audio_args,
+    build_color_args,
     build_svtav1_params,
     build_video_filter_args,
     format_ffmpeg_svtav1_params,
@@ -72,8 +73,11 @@ def build_ffmpeg_command(
     config: VcompConfig,
 ) -> list[str]:
     """Construct the FFmpeg command for practical SVT-AV1 10-bit encoding."""
-    svtav1_params = format_ffmpeg_svtav1_params(build_svtav1_params(config, fps=info.fps))
+    svtav1_params = format_ffmpeg_svtav1_params(
+        build_svtav1_params(config, fps=info.fps, info=info)
+    )
     vf_args = build_video_filter_args(config, info=info)
+    color_args = build_color_args(info)
     audio_args = build_audio_args(info, config)
 
     cmd = [
@@ -92,6 +96,10 @@ def build_ffmpeg_command(
     ]
     if info.has_audio:
         cmd.extend(["-map", "0:a:0?"])
+    if config.container == ContainerFormat.MKV and info.subtitle_streams:
+        cmd.extend(["-map", "0:s?"])
+    if info.has_chapters:
+        cmd.extend(["-map_chapters", "0"])
 
     cmd.extend(vf_args)
     cmd.extend(
@@ -108,7 +116,10 @@ def build_ffmpeg_command(
             svtav1_params,
         ]
     )
+    cmd.extend(color_args)
     cmd.extend(audio_args)
+    if config.container == ContainerFormat.MKV and info.subtitle_streams:
+        cmd.extend(["-c:s", "copy"])
 
     if config.container == ContainerFormat.MP4:
         cmd.extend(["-movflags", "+faststart"])
