@@ -796,7 +796,7 @@
             </div>
             <div style="display: flex; gap: 8px; flex-wrap: wrap;">
               <button class="btn-secondary" id="setupCoreBtn" onclick="runAutoSetup(false)">一键安装核心组件 (FFmpeg)</button>
-              <button class="btn-secondary" id="setupAllBtn" onclick="runAutoSetup(true)">安装全部 (含 Av1an)</button>
+              <button class="btn-secondary" id="setupAllBtn" onclick="runAutoSetup(true)">安装可选分镜组件 (Av1an)</button>
             </div>
           </div>
           <div id="setupLogBox" class="cmd-block" style="display: none; margin-bottom: 14px;"></div>
@@ -1248,17 +1248,29 @@
         const res = await fetch("/api/doctor");
         const data = await res.json();
         const ramStr = data.ram_gb ? (data.ram_gb + " GB 统一内存") : "";
+        let statusLine = "缺少核心组件 FFmpeg，请点击右侧一键安装";
+        if (data.all_ok) {
+          statusLine = "全部 " + data.items.length + " 项组件就绪（auto / practical / ultimate 均可使用）";
+        } else if (data.core_ok) {
+          statusLine = "核心组件已全部就绪（auto / practical 可直接使用）；可选分镜组件未安装";
+        }
         document.getElementById("doctorSummary").textContent =
-          data.cpu_cores + " 核 CPU" + (ramStr ? " · " + ramStr : "") + " · " +
-          (data.all_ok ? "全部 " + data.items.length + " 组核心组件就绪" : "存在缺失组件");
-        document.getElementById("doctorBody").innerHTML = data.items.map(it => (
-          "<tr>" +
-          "<td><strong>" + escapeHtml(it.name) + "</strong></td>" +
-          "<td>" + escapeHtml(it.detail) + "</td>" +
-          '<td><span class="st ' + (it.ok ? "st-ok" : "st-err") + '">' + (it.ok ? "可用" : "缺失") + "</span></td>" +
-          "<td>" + escapeHtml(it.purpose) + "</td>" +
-          "</tr>"
-        )).join("");
+          data.cpu_cores + " 核 CPU" + (ramStr ? " · " + ramStr : "") + " · " + statusLine;
+        document.getElementById("doctorBody").innerHTML = data.items.map(it => {
+          const badge = it.ok
+            ? '<span class="st st-ok">可用</span>'
+            : (it.required
+                ? '<span class="st st-err">缺失 (必需)</span>'
+                : '<span class="st st-skip">未安装 (可选)</span>');
+          return (
+            "<tr>" +
+            "<td><strong>" + escapeHtml(it.name) + "</strong></td>" +
+            "<td>" + escapeHtml(it.detail) + "</td>" +
+            "<td>" + badge + "</td>" +
+            "<td>" + escapeHtml(it.purpose) + "</td>" +
+            "</tr>"
+          );
+        }).join("");
       } catch (e) {
         showError("加载环境自检失败: " + e.message);
       }

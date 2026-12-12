@@ -19,7 +19,12 @@ WIN_FFMPEG_URLS = [
     "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
     "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
 ]
-AV1AN_LATEST_API = "https://api.github.com/repos/rust-av/Av1an/releases/latest"
+WIN_AV1AN_URLS = [
+    "https://github.com/rust-av/Av1an/releases/download/latest/av1an.exe",
+]
+WIN_SVTAV1_URLS = [
+    "https://github.com/BlueSwordM/svt-av1-psyex/releases/download/v3.0.2-B/windows_svt-av1-psyex-v3.0.2B_x86-64-v3.zip",
+]
 
 
 def get_local_bin_dir() -> Path:
@@ -132,43 +137,58 @@ def _install_windows_av1an(
     bin_dir: Path,
     on_progress: Callable[[str], None] | None = None,
 ) -> bool:
-    """Download latest Windows av1an.exe from rust-av/Av1an GitHub Releases."""
+    """Download official Windows av1an.exe directly into .vcomp_bin/ (no GitHub API rate-limit)."""
     bin_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        req = urllib.request.Request(AV1AN_LATEST_API, headers={"User-Agent": "vcomp-setup/0.1"})
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            release = json.loads(resp.read().decode("utf-8"))
-        assets = release.get("assets", [])
-        win_asset = next(
-            (
-                a
-                for a in assets
-                if "win" in a.get("name", "").lower()
-                and (a.get("name", "").lower().endswith(".exe") or a.get("name", "").lower().endswith(".zip"))
-            ),
-            None,
-        )
-        if win_asset is None:
-            return False
-        url = win_asset["browser_download_url"]
-        name = win_asset["name"].lower()
-        if on_progress:
-            on_progress(f"正在下载 Av1an: {win_asset['name']}")
-        with tempfile.TemporaryDirectory() as td:
-            dl_path = Path(td) / name
-            _download_file(url, dl_path, on_progress=on_progress)
-            if name.endswith(".exe"):
-                shutil.copy2(dl_path, bin_dir / "av1an.exe")
-                return True
-            with zipfile.ZipFile(dl_path, "r") as zf:
-                for member in zf.namelist():
-                    if Path(member).name.lower() == "av1an.exe":
-                        with zf.open(member) as src, (bin_dir / "av1an.exe").open("wb") as dst:
-                            shutil.copyfileobj(src, dst)
-                        return True
-    except Exception as exc:
-        if on_progress:
-            on_progress(f"Av1an 自动下载跳过: {exc}")
+    for url in WIN_AV1AN_URLS:
+        try:
+            if on_progress:
+                on_progress(f"正在下载 Windows 版 av1an.exe: {url}")
+            target = bin_dir / "av1an.exe"
+            tmp = bin_dir / ".av1an.exe.tmp"
+            _download_file(url, tmp, on_progress=on_progress)
+            shutil.move(str(tmp), str(target))
+            if on_progress:
+                on_progress(f"av1an.exe 已就绪: {target}")
+            return True
+        except Exception as exc:
+            if on_progress:
+                on_progress(f"av1an.exe 下载失败 ({exc})")
+    return False
+
+
+def _install_windows_svtav1(
+    bin_dir: Path,
+    on_progress: Callable[[str], None] | None = None,
+) -> bool:
+    """Download prebuilt Windows SvtAv1EncApp.exe (+ companion DLLs) into .vcomp_bin/."""
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    for url in WIN_SVTAV1_URLS:
+        try:
+            if on_progress:
+                on_progress(f"正在下载 Windows 版 SvtAv1EncApp: {url}")
+            with tempfile.TemporaryDirectory() as td:
+                zip_path = Path(td) / "svtav1.zip"
+                _download_file(url, zip_path, on_progress=on_progress)
+                if on_progress:
+                    on_progress("正在解压 SvtAv1EncApp.exe 及依赖 DLL 到 .vcomp_bin/ ...")
+                found_exe = False
+                with zipfile.ZipFile(zip_path, "r") as zf:
+                    for member in zf.namelist():
+                        base = Path(member).name
+                        lower = base.lower()
+                        if lower == "svtav1encapp.exe" or lower.endswith(".dll"):
+                            target = bin_dir / ("SvtAv1EncApp.exe" if lower == "svtav1encapp.exe" else base)
+                            with zf.open(member) as src, target.open("wb") as dst:
+                                shutil.copyfileobj(src, dst)
+                            if lower == "svtav1encapp.exe":
+                                found_exe = True
+                if found_exe:
+                    if on_progress:
+                        on_progress(f"SvtAv1EncApp.exe 已就绪: {bin_dir / 'SvtAv1EncApp.exe'}")
+                    return True
+        except Exception as exc:
+            if on_progress:
+                on_progress(f"SvtAv1EncApp 下载失败 ({exc})")
     return False
 
 
@@ -217,8 +237,14 @@ def install_missing_dependencies(
         if include_ultimate and "av1an" in missing:
             if _install_windows_av1an(bin_dir, on_progress=log):
                 installed.append("av1an")
+            elif shutil.which("cargo") is not None:
+                log("直链下载未成功，尝试通过 cargo install av1an 安装...")
+                res = subprocess.run(["cargo", "install", "av1an"], capture_output=True, text=True, check=False)
+                if res.returncode == 0:
+                    installed.append("av1an")
         if include_ultimate and "SvtAv1EncApp" in missing:
-            log("提示：ultimate 分镜模式还需独立 SvtAv1EncApp.exe（核心 auto / practical 模式仅需 FFmpeg 即可直接运行）。")
+            if _install_windows_svtav1(bin_dir, on_progress=log):
+                installed.append("SvtAv1EncApp")
 
     else:
         log("当前为 Linux 环境，请使用系统包管理器安装 ffmpeg（例如 sudo apt install ffmpeg）。")

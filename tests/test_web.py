@@ -25,8 +25,12 @@ def test_web_index_and_state_and_doctor() -> None:
         doc_res = client.get("/api/doctor")
         assert doc_res.status_code == 200
         doc = doc_res.json()
-        assert len(doc["items"]) == 7
+        assert len(doc["items"]) == 8
+        assert doc["core_ok"] is True
         assert doc["all_ok"] is True
+        names = [item["name"] for item in doc["items"]]
+        assert "av1an" in names
+        assert "SvtAv1EncApp" in names
 
 
 def test_web_scan_and_preview_real_clip() -> None:

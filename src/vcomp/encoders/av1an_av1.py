@@ -85,6 +85,8 @@ def build_av1an_command(
         "-o",
         str(mkv_output_path),
     ]
+    if shutil.which("mkvmerge") is None:
+        cmd.extend(["--concat", "ffmpeg"])
     if config.keep_temp:
         cmd.append("--keep")
     return cmd
