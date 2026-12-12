@@ -60,3 +60,47 @@ def test_web_scan_and_preview_real_clip() -> None:
             msg = ws.receive_json()
             assert msg["type"] == "snapshot"
             assert len(msg["payload"]["tasks"]) == 1
+
+
+def test_web_start_compression_e2e(tmp_path: Path) -> None:
+    import time
+
+    clip = Path(__file__).resolve().parent.parent / "benchmark_out" / "clip15s.mp4"
+    if not clip.exists():
+        return
+
+    app = create_app()
+    with TestClient(app) as client:
+        scan_res = client.post("/api/scan", json={"path": str(clip), "recursive": False})
+        vid_id = scan_res.json()["tasks"][0]["id"]
+
+        start_res = client.post(
+            "/api/start",
+            json={
+                "video_ids": [vid_id],
+                "overrides": ["preset"],
+                "config": {
+                    "mode": "auto",
+                    "quality_tier": "balanced",
+                    "preset": 8,
+                    "output_dir": str(tmp_path),
+                    "verify_vmaf": False,
+                },
+            },
+        )
+        assert start_res.status_code == 200
+
+        # Wait up to 30s for background worker to finish encoding clip15s.mp4 at preset 8
+        deadline = time.time() + 30.0
+        final_task = None
+        while time.time() < deadline:
+            snap = client.get("/api/state").json()
+            final_task = snap["tasks"][0]
+            if not snap["is_running"] and final_task["status"] in ("completed", "failed", "skipped"):
+                break
+            time.sleep(0.5)
+
+        assert final_task is not None
+        assert final_task["status"] == "completed", final_task["status_text"]
+        assert final_task["compressed_mb"] < final_task["size_mb"]
+        assert Path(final_task["output_path"]).exists()

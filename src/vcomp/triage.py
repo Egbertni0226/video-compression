@@ -25,6 +25,8 @@ class TriageReport(BaseModel):
     duplicate_ratio: float = 0.0
     scene_cuts_per_min: float = 0.0
     noise_sigma: float = 0.0
+    yavg_mean: float = 128.0
+    dark_frame_ratio: float = 0.0
     detected_crop: str | None = None
     black_bar_ratio: float = 0.0
     detected_content: Literal["screen", "low_motion", "live"] = "live"
@@ -136,6 +138,7 @@ def run_triage(info: VideoInfo) -> TriageReport:
     timestamps = _sample_timestamps(info.duration, count=3, segment_len=seg_len)
 
     ydifs: list[float] = []
+    yavgs: list[float] = []
     crops: list[str] = []
     sc_count = 0
     sampled_seconds = 0.0
@@ -155,7 +158,8 @@ def run_triage(info: VideoInfo) -> TriageReport:
             "-an",
             "-vf",
             "cropdetect=24:2:0,fps=2,scale=640:-2,signalstats,"
-            "metadata=print:key=lavfi.signalstats.YDIF,scdet=threshold=10",
+            "metadata=print:key=lavfi.signalstats.YDIF,"
+            "metadata=print:key=lavfi.signalstats.YAVG,scdet=threshold=10",
             "-f",
             "null",
             "-",
@@ -163,6 +167,7 @@ def run_triage(info: VideoInfo) -> TriageReport:
         res = subprocess.run(cmd, capture_output=True, text=True, check=False)
         text = res.stderr
         ydifs.extend(float(m) for m in re.findall(r"lavfi\.signalstats\.YDIF=([0-9.]+)", text))
+        yavgs.extend(float(m) for m in re.findall(r"lavfi\.signalstats\.YAVG=([0-9.]+)", text))
         crops.extend(re.findall(r"crop=([0-9]+:[0-9]+:[0-9]+:[0-9]+)", text))
         sc_count += len(re.findall(r"lavfi\.scd\.score:\s*([0-9.]+)", text))
 
@@ -170,6 +175,10 @@ def run_triage(info: VideoInfo) -> TriageReport:
     ydif_mean = round(statistics.mean(ydifs), 2) if ydifs else 0.0
     ydif_median = round(statistics.median(ydifs), 2) if ydifs else 0.0
     ydif_max = round(max(ydifs), 2) if ydifs else 0.0
+    yavg_mean = round(statistics.mean(yavgs), 1) if yavgs else 128.0
+    dark_frame_ratio = (
+        round(sum(1 for y in yavgs if y < 75.0) / len(yavgs), 3) if yavgs else 0.0
+    )
     dup_ratio = (
         round(sum(1 for y in ydifs if y < 0.08) / len(ydifs), 3) if ydifs else 0.0
     )
@@ -204,6 +213,8 @@ def run_triage(info: VideoInfo) -> TriageReport:
         duplicate_ratio=dup_ratio,
         scene_cuts_per_min=cuts_per_min,
         noise_sigma=noise_sigma,
+        yavg_mean=yavg_mean,
+        dark_frame_ratio=dark_frame_ratio,
         detected_crop=detected_crop,
         black_bar_ratio=black_bar_ratio,
         detected_content=detected_content,

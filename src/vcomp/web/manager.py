@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 
 from vcomp.config import CompressionMode, VcompConfig
 from vcomp.encoders.av1an_av1 import encode_ultimate
-from vcomp.encoders.ffmpeg_av1 import build_ffmpeg_command, encode_practical
+from vcomp.encoders.ffmpeg_av1 import build_ffmpeg_command, encode_practical, terminate_process_tree
 from vcomp.planner import DecisionEntry, build_adaptive_plan, detect_system_ram_gb
 from vcomp.probe import VideoInfo, discover_videos, probe_video, should_skip
 from vcomp.runner import resolve_output_path
@@ -109,6 +109,7 @@ class StudioManager:
 
         self._running = False
         self._cancel_event = threading.Event()
+        self._active_procs: set[subprocess.Popen[Any]] = set()
         self._worker_thread: threading.Thread | None = None
 
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -305,8 +306,25 @@ class StudioManager:
         self._broadcast("snapshot", snap)
         return snap
 
+    def _register_proc(self, proc: subprocess.Popen[Any]) -> None:
+        with self._lock:
+            # Prune already-exited processes
+            self._active_procs = {p for p in self._active_procs if p.poll() is None}
+            if self._cancel_event.is_set():
+                terminate_process_tree(proc)
+                return
+            self._active_procs.add(proc)
+
     def stop(self) -> dict[str, Any]:
         self._cancel_event.set()
+        with self._lock:
+            procs = list(self._active_procs)
+            self._active_procs.clear()
+            for task in self._tasks.values():
+                if task.status == "running":
+                    task.status_text = "正在强制停止编码进程..."
+        for proc in procs:
+            terminate_process_tree(proc)
         snap = self.get_snapshot()
         self._broadcast("snapshot", snap)
         return snap
@@ -368,19 +386,19 @@ class StudioManager:
         out_path = resolve_output_path(info.path, root_dir, config)
         tmp_path = out_path.with_name(f".{out_path.stem}.vcomp_tmp.{config.container.value}")
 
-        with self._lock:
-            task.status = "running"
-            task.progress_pct = 4.0
-            task.probes = []
-            task.logs = []
-            task.step_states = _default_steps()
-            task.step_states[0] = StepState(state="done", sub="通过")
-            task.status_text = "正在执行第 2 步：轻量体检 (YDIF / 黑边 / Wavelet-MAD 噪点 σ)..."
-            task.step_states[1] = StepState(state="active", sub="体检中")
-        self._log(tid, f"开始处理 {info.name} ({info.size_mb:.2f} MB)")
-        self._emit_task(tid)
-
         try:
+            with self._lock:
+                task.status = "running"
+                task.progress_pct = 4.0
+                task.probes = []
+                task.logs = []
+                task.step_states = _default_steps()
+                task.step_states[0] = StepState(state="done", sub="通过")
+                task.status_text = "正在执行第 2 步：轻量体检 (YDIF / 黑边 / Wavelet-MAD 噪点 σ)..."
+                task.step_states[1] = StepState(state="active", sub="体检中")
+            self._log(tid, f"开始处理 {info.path.name} ({info.size_mb:.2f} MB)")
+            self._emit_task(tid)
+
             eff_cfg = config
             plan = None
 
@@ -444,7 +462,13 @@ class StudioManager:
                         )
                         self._emit_task(tid)
 
-                    search_res = search_optimal_crf(info, plan, on_probe=_on_probe)
+                    search_res = search_optimal_crf(
+                        info,
+                        plan,
+                        on_probe=_on_probe,
+                        cancel_event=self._cancel_event,
+                        on_process=self._register_proc,
+                    )
                     if search_res.aborted_by_size_cap:
                         with self._lock:
                             task.status = "skipped"
@@ -504,9 +528,24 @@ class StudioManager:
                 self._emit_task(tid)
 
             if eff_cfg.mode == CompressionMode.ULTIMATE:
-                encode_ultimate(info.path, tmp_path, info, eff_cfg)
+                encode_ultimate(
+                    info.path,
+                    tmp_path,
+                    info,
+                    eff_cfg,
+                    cancel_event=self._cancel_event,
+                    on_process=self._register_proc,
+                )
             else:
-                encode_practical(info.path, tmp_path, info, eff_cfg, on_progress=_on_enc_progress)
+                encode_practical(
+                    info.path,
+                    tmp_path,
+                    info,
+                    eff_cfg,
+                    on_progress=_on_enc_progress,
+                    cancel_event=self._cancel_event,
+                    on_process=self._register_proc,
+                )
 
             with self._lock:
                 task.step_states[5] = StepState(state="done", sub="完成")

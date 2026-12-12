@@ -32,8 +32,8 @@ def compute_vmaf(distorted_path: Path, reference_path: Path) -> float:
         # Escape path characters for FFmpeg filtergraph
         safe_log = str(log_path).replace("\\", "/").replace(":", "\\:")
         lavfi = (
-            "[0:v]setpts=PTS-STARTPTS[dist];"
-            "[1:v]setpts=PTS-STARTPTS[ref];"
+            "[0:v]settb=AVTB,setpts=N/FRAME_RATE/TB[dist];"
+            "[1:v]settb=AVTB,setpts=N/FRAME_RATE/TB[ref];"
             f"[dist][ref]libvmaf=log_fmt=json:log_path='{safe_log}':n_threads={threads}"
         )
         cmd = [

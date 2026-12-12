@@ -17,16 +17,27 @@ def build_svtav1_params(config: VcompConfig, fps: float = 24.0) -> dict[str, str
     """Build SVT-AV1 encoder parameters honoring Layer 1-4 settings."""
     keyint = str(compute_keyint_frames(fps))
     params: dict[str, str] = {
-        "tune": "0",  # VQ (psychovisual quality)
+        "tune": str(config.tune),
         "keyint": keyint,
         "scm": str(config.scm),
         "aq-mode": "2",
         "enable-overlays": "1",
         "scd": "1",
+        "enable-tf": "1",
+        "tf-strength": str(config.tf_strength),
     }
+
+    if config.enable_qm:
+        params["enable-qm"] = "1"
+        params["qm-min"] = "2"
+        params["qm-max"] = "15"
+        params["chroma-qm-min"] = "4"
+        params["chroma-qm-max"] = "15"
 
     if config.enable_variance_boost:
         params["enable-variance-boost"] = "1"
+    else:
+        params["enable-variance-boost"] = "0"
 
     if config.content_type == ContentType.LIVE:
         if config.film_grain > 0:

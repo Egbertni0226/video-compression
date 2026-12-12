@@ -115,8 +115,24 @@ class VcompConfig(BaseModel):
         description="SVT-AV1 internal FGS denoiser (0 = off, 1 = denoise before encoding)",
     )
     enable_variance_boost: bool = Field(
+        default=False,
+        description="Enable SVT-AV1 variance boost to protect dark/low-light/anime regions",
+    )
+    tune: int = Field(
+        default=0,
+        ge=0,
+        le=5,
+        description="SVT-AV1 tune mode (0=VQ faithful, 5=VMAF perceptual sharp/compact)",
+    )
+    enable_qm: bool = Field(
         default=True,
-        description="Enable SVT-AV1 variance boost to protect dark/skin/gradient regions",
+        description="Enable SVT-AV1 adaptive quantization matrices (qm-min=2, chroma-qm-min=4)",
+    )
+    tf_strength: int = Field(
+        default=2,
+        ge=0,
+        le=4,
+        description="Temporal filtering strength (2=balanced detail+compression, 3=encoder default)",
     )
     scm: int = Field(
         default=2,

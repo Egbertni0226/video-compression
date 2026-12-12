@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -14,6 +16,8 @@ from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel
+
+from vcomp.encoders.ffmpeg_av1 import ProcessCallback, popen_group_kwargs, terminate_process_tree
 
 from vcomp.planner import AdaptivePlan, detect_system_ram_gb
 from vcomp.probe import VideoInfo
@@ -49,8 +53,8 @@ def compute_xpsnr(distorted_path: Path, reference_path: Path) -> float:
     # NOTE: FFmpeg 9.1 on arm64 exhibits broken XPSNR values when fed yuv420p10le directly;
     # converting both inputs to yuv420p strictly for scoring produces accurate dB readings.
     lavfi = (
-        "[0:v]setpts=PTS-STARTPTS,format=yuv420p[r];"
-        "[1:v]setpts=PTS-STARTPTS,format=yuv420p[d];"
+        "[0:v]settb=AVTB,setpts=N/FRAME_RATE/TB,format=yuv420p[r];"
+        "[1:v]settb=AVTB,setpts=N/FRAME_RATE/TB,format=yuv420p[d];"
         "[r][d]xpsnr"
     )
     cmd = [
@@ -77,14 +81,19 @@ def compute_xpsnr(distorted_path: Path, reference_path: Path) -> float:
     return round((4.0 * y + u + v) / 6.0, 2)
 
 
-def _compute_sample_vmaf(distorted_path: Path, reference_path: Path, tmp_dir: Path) -> float:
+def _compute_sample_vmaf(
+    distorted_path: Path,
+    reference_path: Path,
+    tmp_dir: Path,
+    n_subsample: int = 2,
+) -> float:
     threads = max(2, min(8, os.cpu_count() or 4))
     log_path = tmp_dir / f"vmaf_{distorted_path.stem}.json"
     safe_log = str(log_path).replace("\\", "/").replace(":", "\\:")
     lavfi = (
-        "[0:v]setpts=PTS-STARTPTS[d];"
-        "[1:v]setpts=PTS-STARTPTS[r];"
-        f"[d][r]libvmaf=log_fmt=json:log_path='{safe_log}':n_threads={threads}"
+        "[0:v]settb=AVTB,setpts=N/FRAME_RATE/TB[d];"
+        "[1:v]settb=AVTB,setpts=N/FRAME_RATE/TB[r];"
+        f"[d][r]libvmaf=log_fmt=json:log_path='{safe_log}':n_threads={threads}:n_subsample={n_subsample}"
     )
     cmd = [
         "ffmpeg",
@@ -114,38 +123,108 @@ def _estimate_audio_mb(info: VideoInfo, audio_kbps: int) -> float:
     return (audio_kbps * 1000.0 / 8.0) * info.duration / (1024.0 * 1024.0)
 
 
+def _score_transform(score: float, metric: Literal["xpsnr", "vmaf"]) -> float:
+    """Transform VMAF to logit space for near-linear CRF interpolation; keep XPSNR linear."""
+    if metric != "vmaf":
+        return score
+    p = max(0.01, min(0.995, score / 100.0))
+    return math.log(p / (1.0 - p))
+
+
+def _predict_next_crf_secant(
+    probes: list[ProbePoint],
+    target: float,
+    metric: Literal["xpsnr", "vmaf"],
+    low_crf: int,
+    high_crf: int,
+) -> int:
+    """Predict next CRF via Logit-Secant interpolation (falls back to midpoint)."""
+    if len(probes) < 2:
+        return (low_crf + high_crf) // 2
+
+    # Prefer the tightest bracketing pair around target; otherwise use the 2 closest probes
+    below = [p for p in probes if p.score < target]
+    above = [p for p in probes if p.score >= target]
+    if below and above:
+        p1 = min(above, key=lambda p: p.score - target)
+        p2 = min(below, key=lambda p: target - p.score)
+    else:
+        ordered = sorted(probes, key=lambda p: abs(p.score - target))
+        p1, p2 = ordered[0], ordered[1]
+
+    y1 = _score_transform(p1.score, metric)
+    y2 = _score_transform(p2.score, metric)
+    yt = _score_transform(target, metric)
+    if abs(y2 - y1) < 1e-6 or p1.crf == p2.crf:
+        return (low_crf + high_crf) // 2
+
+    est = p1.crf + (yt - y1) * (p2.crf - p1.crf) / (y2 - y1)
+    return max(low_crf, min(high_crf, round(est)))
+
+
 def search_optimal_crf(
     info: VideoInfo,
     plan: AdaptivePlan,
-    max_rounds: int = 4,
-    sample_count: int = 3,
-    sample_seconds: float = 5.0,
+    max_rounds: int | None = None,
+    sample_count: int | None = None,
+    sample_seconds: float | None = None,
     on_probe: Callable[[ProbePoint], None] | None = None,
+    cancel_event: threading.Event | None = None,
+    on_process: ProcessCallback | None = None,
 ) -> SearchResult:
-    """Run closed-loop binary search on distributed samples to find highest CRF meeting target."""
+    """Run closed-loop Logit-Secant search on distributed samples to find highest CRF meeting target."""
     cfg = plan.effective_config
     metric = cfg.search_metric
     target = plan.target_xpsnr if metric == "xpsnr" else plan.target_vmaf
 
+    # Fast Preset-8 short-clip proxy mode (30s..300s) vs standard distributed mode (>= 300s)
+    short_clip_mode = info.duration < 300.0
+    eff_samples = sample_count if sample_count is not None else (2 if short_clip_mode else 3)
+    eff_seg_sec = sample_seconds if sample_seconds is not None else (3.0 if short_clip_mode else 5.0)
+    eff_rounds = max_rounds if max_rounds is not None else (3 if short_clip_mode else 4)
+    probe_preset = str(max(cfg.preset, 8 if short_clip_mode else 6))
+
     svt_params = format_ffmpeg_svtav1_params(build_svtav1_params(cfg, fps=info.fps))
     vf_args = build_video_filter_args(cfg, info=info)
-    probe_preset = str(max(cfg.preset, 5))  # Use preset >= 5 during probing for fast convergence
     ram_gb = detect_system_ram_gb()
     probe_workers = cfg.resolved_probe_parallelism(ram_gb=ram_gb, pixels=info.pixels)
 
-    timestamps = _sample_timestamps(info.duration, count=sample_count, segment_len=sample_seconds)
-    total_sample_sec = len(timestamps) * sample_seconds
+    timestamps = _sample_timestamps(info.duration, count=eff_samples, segment_len=eff_seg_sec)
+    total_sample_sec = len(timestamps) * eff_seg_sec
     est_audio_mb = _estimate_audio_mb(info, cfg.audio_bitrate_kbps)
     orig_mb = max(0.01, info.size_mb)
 
     low_crf = 18
-    high_crf = 50
+    high_crf = 52
     probes: list[ProbePoint] = []
     tested: dict[int, ProbePoint] = {}
 
     with tempfile.TemporaryDirectory() as td:
         td_path = Path(td)
         ref_clips: list[Path] = []
+        def _run_cancellable(cmd: list[str]) -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("任务已手动停止")
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                **popen_group_kwargs(),
+            )
+            if on_process is not None:
+                on_process(proc)
+            while proc.poll() is None:
+                if cancel_event is not None and cancel_event.is_set():
+                    terminate_process_tree(proc)
+                    raise InterruptedError("任务已手动停止")
+                time.sleep(0.15)
+            rc = proc.wait()
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("任务已手动停止")
+            if rc != 0:
+                err = proc.stderr.read().decode("utf-8", errors="ignore") if proc.stderr else ""
+                raise RuntimeError(f"Probe command failed (exit {rc}): {err.strip()}")
+
         for idx, ss in enumerate(timestamps):
             ref = td_path / f"ref_{idx}.mp4"
             extract_cmd = [
@@ -157,7 +236,7 @@ def search_optimal_crf(
                 "-ss",
                 str(ss),
                 "-t",
-                str(sample_seconds),
+                str(eff_seg_sec),
                 "-i",
                 str(info.path),
                 "-map",
@@ -171,10 +250,12 @@ def search_optimal_crf(
                 "ultrafast",
                 str(ref),
             ]
-            subprocess.run(extract_cmd, check=True)
+            _run_cancellable(extract_cmd)
             ref_clips.append(ref)
 
         def eval_crf(crf_val: int) -> ProbePoint:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("任务已手动停止")
             if crf_val in tested:
                 return tested[crf_val]
             t0 = time.perf_counter()
@@ -202,7 +283,9 @@ def search_optimal_crf(
                     svt_params,
                     str(out),
                 ]
-                subprocess.run(enc_cmd, check=True)
+                _run_cancellable(enc_cmd)
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("任务已手动停止")
                 score = (
                     compute_xpsnr(out, ref)
                     if metric == "xpsnr"
@@ -238,24 +321,33 @@ def search_optimal_crf(
                 on_probe(pt)
             return pt
 
-        # Binary search for the HIGHEST CRF whose score >= target
+        # Logit-Secant interpolation search for the HIGHEST CRF meeting target
         best_passing: ProbePoint | None = None
         next_crf = max(low_crf, min(high_crf, cfg.crf))
 
-        for _ in range(max_rounds):
+        for round_idx in range(eff_rounds):
             pt = eval_crf(next_crf)
-            if pt.score >= target:
+            if pt.score >= target - 0.25:
                 if best_passing is None or pt.crf > best_passing.crf:
                     best_passing = pt
-                low_crf = pt.crf + 1
+                low_crf = max(low_crf, pt.crf + 1)
             else:
-                high_crf = pt.crf - 1
+                high_crf = min(high_crf, pt.crf - 1)
 
             if low_crf > high_crf:
                 break
-            next_crf = (low_crf + high_crf) // 2
-            if next_crf in tested:
+
+            if round_idx == 0:
+                step = 6 if pt.score >= target else -6
+                candidate = max(low_crf, min(high_crf, pt.crf + step))
+            else:
+                candidate = _predict_next_crf_secant(probes, target, metric, low_crf, high_crf)
+
+            if candidate in tested:
+                candidate = (low_crf + high_crf) // 2
+            if candidate in tested:
                 break
+            next_crf = candidate
 
     chosen = best_passing if best_passing is not None else min(probes, key=lambda p: abs(p.score - target))
     aborted = chosen.est_percent > cfg.max_encoded_percent

@@ -96,6 +96,10 @@ def test_svtav1_params_by_content_type() -> None:
     assert live_params["film-grain-denoise"] == "0"
     assert live_params["scm"] == "2"
     assert live_params["aq-mode"] == "2"
+    assert live_params["enable-qm"] == "1"
+    assert live_params["qm-min"] == "2"
+    assert live_params["chroma-qm-min"] == "4"
+    assert live_params["tf-strength"] == "2"
 
     anime_cfg = VcompConfig(content_type=ContentType.ANIME, film_grain=12)
     anime_params = build_svtav1_params(anime_cfg, fps=24.0)
@@ -199,10 +203,53 @@ def test_adaptive_planner_clean_long_video_routes_to_paradigm_b() -> None:
     assert plan.paradigm == "B_sample_search"
     assert plan.effective_config.film_grain == 0
     assert plan.effective_config.film_grain_denoise == 0
-    assert plan.effective_config.audio_bitrate_kbps == 96
+    assert plan.effective_config.audio_bitrate_kbps == 64
+    assert plan.effective_config.tune == 5
+    assert plan.effective_config.search_metric == "vmaf"
+    assert plan.effective_config.enable_qm is True
+    assert plan.effective_config.enable_variance_boost is False
     assert plan.effective_config.scm == 2
     assert any(t.owner == "encoder_native" for t in plan.traces)
     assert any(t.owner == "vcomp_heuristic" for t in plan.traces)
+
+
+def test_adaptive_planner_short_clip_routes_to_fast_search_and_dark_enables_vb() -> None:
+    # 60s 544x960 bright clip -> Paradigm B fast proxy search, no VB, no FGS (sigma=3.2 < 4.0)
+    info_60s = _sample_info(duration=60.0, width=544, height=960, audio_bitrate_kbps=192.0)
+    triage_bright = TriageReport(
+        ydif_mean=4.0,
+        ydif_median=3.2,
+        noise_sigma=3.2,
+        yavg_mean=140.0,
+        dark_frame_ratio=0.05,
+        detected_content="live",
+    )
+    plan_bright = build_adaptive_plan(
+        info_60s, triage_bright, VcompConfig(mode=CompressionMode.AUTO, quality_tier=QualityTier.BALANCED)
+    )
+    assert plan_bright.paradigm == "B_sample_search"
+    assert plan_bright.effective_config.film_grain == 0
+    assert plan_bright.effective_config.enable_variance_boost is False
+    assert plan_bright.effective_config.tune == 5
+    # 544p short_edge <= 600 adds +4 CRF to balanced base 34 -> 38
+    assert plan_bright.effective_config.crf == 38
+
+    # Ultra-short 15s dark archival clip -> Paradigm A, tune=0, VB=True
+    info_15s = _sample_info(duration=15.0, width=1080, height=1920)
+    triage_dark = TriageReport(
+        ydif_mean=3.0,
+        ydif_median=2.5,
+        noise_sigma=1.5,
+        yavg_mean=62.0,
+        dark_frame_ratio=0.65,
+        detected_content="live",
+    )
+    plan_dark = build_adaptive_plan(
+        info_15s, triage_dark, VcompConfig(mode=CompressionMode.AUTO, quality_tier=QualityTier.ARCHIVAL)
+    )
+    assert plan_dark.paradigm == "A_heuristic"
+    assert plan_dark.effective_config.tune == 0
+    assert plan_dark.effective_config.enable_variance_boost is True
 
 
 def test_adaptive_planner_grainy_short_video_and_user_override() -> None:

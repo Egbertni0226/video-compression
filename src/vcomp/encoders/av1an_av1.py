@@ -7,9 +7,12 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 from vcomp.config import ContainerFormat, VcompConfig
+from vcomp.encoders.ffmpeg_av1 import ProcessCallback, popen_group_kwargs, terminate_process_tree
 from vcomp.planner import detect_system_ram_gb
 from vcomp.probe import VideoInfo
 from vcomp.profiles import build_audio_args, format_av1an_svtav1_params
@@ -123,8 +126,12 @@ def encode_ultimate(
     output_path: Path,
     info: VideoInfo,
     config: VcompConfig,
+    cancel_event: threading.Event | None = None,
+    on_process: ProcessCallback | None = None,
 ) -> None:
     """Run Av1an per-shot target quality encoding, remuxing to MP4 if requested."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise InterruptedError("任务已手动停止")
     if shutil.which("av1an") is None:
         raise RuntimeError(
             "未检测到 av1an，无法运行极致天花板模式。请先执行 `brew install av1an`。"
@@ -149,9 +156,32 @@ def encode_ultimate(
         shim_dir = _create_ffmpeg_compat_shim(real_ffmpeg, temp_dir / "_compat_bin")
         env["PATH"] = f"{shim_dir}{os.pathsep}{env.get('PATH', '')}"
 
-    result = subprocess.run(cmd, env=env, check=False)
-    if result.returncode != 0:
-        raise RuntimeError(f"Av1an encoding failed with exit code {result.returncode}")
+    proc = subprocess.Popen(cmd, env=env, **popen_group_kwargs())
+    if on_process is not None:
+        on_process(proc)
+
+    try:
+        while proc.poll() is None:
+            if cancel_event is not None and cancel_event.is_set():
+                terminate_process_tree(proc)
+                raise InterruptedError("任务已手动停止")
+            time.sleep(0.2)
+        returncode = proc.wait()
+    except InterruptedError:
+        terminate_process_tree(proc)
+        if av1an_out.exists():
+            av1an_out.unlink(missing_ok=True)
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
+
+    if cancel_event is not None and cancel_event.is_set():
+        if av1an_out.exists():
+            av1an_out.unlink(missing_ok=True)
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise InterruptedError("任务已手动停止")
+
+    if returncode != 0:
+        raise RuntimeError(f"Av1an encoding failed with exit code {returncode}")
 
     if needs_remux:
         try:
