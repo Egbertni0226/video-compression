@@ -2,16 +2,13 @@
 
 from __future__ import annotations
 
-import ctypes
 from dataclasses import dataclass, field
-from pathlib import Path
-import subprocess
-import sys
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from vcomp.config import ContainerFormat, ContentType, QualityTier, VcompConfig
+from vcomp.deps import detect_system_ram_gb
 from vcomp.probe import VideoInfo
 from vcomp.triage import SegmentStat, TriageReport
 
@@ -121,46 +118,6 @@ class _PlanContext:
         self.traces.append(
             DecisionEntry(knob=knob, value=value, owner=owner, layer=layer, reason=reason)
         )
-
-
-def detect_system_ram_gb() -> float | None:
-    """Detect total physical RAM in GB across macOS, Windows, and Linux."""
-    if sys.platform == "darwin":
-        res = subprocess.run(
-            ["sysctl", "-n", "hw.memsize"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if res.returncode == 0 and res.stdout.strip().isdigit():
-            return round(int(res.stdout.strip()) / (1024**3), 1)
-    elif sys.platform == "win32":
-        class _MemoryStatusEx(ctypes.Structure):
-            _fields_ = [
-                ("dwLength", ctypes.c_ulong),
-                ("dwMemoryLoad", ctypes.c_ulong),
-                ("ullTotalPhys", ctypes.c_ulonglong),
-                ("ullAvailPhys", ctypes.c_ulonglong),
-                ("ullTotalPageFile", ctypes.c_ulonglong),
-                ("ullAvailPageFile", ctypes.c_ulonglong),
-                ("ullTotalVirtual", ctypes.c_ulonglong),
-                ("ullAvailVirtual", ctypes.c_ulonglong),
-                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
-            ]
-
-        status = _MemoryStatusEx()
-        status.dwLength = ctypes.sizeof(_MemoryStatusEx)
-        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):  # type: ignore[attr-defined]
-            return round(status.ullTotalPhys / (1024**3), 1)
-    else:
-        meminfo = Path("/proc/meminfo")
-        if meminfo.exists():
-            for line in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
-                if line.startswith("MemTotal:"):
-                    parts = line.split()
-                    if len(parts) >= 2 and parts[1].isdigit():
-                        return round(int(parts[1]) / (1024**2), 1)
-    return None
 
 
 def _apply_layer1_pareto_defaults(ctx: _PlanContext) -> None:

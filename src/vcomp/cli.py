@@ -24,7 +24,7 @@ from vcomp.config import (
     load_config,
     save_config,
 )
-from vcomp.deps import ensure_local_bin_on_path, install_missing_dependencies
+from vcomp.deps import ensure_local_bin_on_path, install_missing_dependencies, run_doctor
 from vcomp.runner import compress_batch
 
 app = typer.Typer(
@@ -307,45 +307,27 @@ def config(
     console.print(table)
 
 
-def _check_ffmpeg_feature(flag: str, keyword: str) -> bool:
-    if shutil.which("ffmpeg") is None:
-        return False
-    res = subprocess.run(["ffmpeg", "-hide_banner", flag], capture_output=True, text=True, check=False)
-    return res.returncode == 0 and keyword in res.stdout
-
-
 @app.command()
 def doctor() -> None:
     """一键自检本机编码器、体检滤镜与画质验证环境。"""
-    checks = [
-        ("ffmpeg", shutil.which("ffmpeg") is not None, "核心转码与体检必需"),
-        ("ffprobe", shutil.which("ffprobe") is not None, "视频探测必需"),
-        ("libsvtav1 (FFmpeg)", _check_ffmpeg_feature("-encoders", "libsvtav1"), "auto / practical 模式必需"),
-        ("libopus (FFmpeg)", _check_ffmpeg_feature("-encoders", "libopus"), "透明音频压缩必需"),
-        ("xpsnr (FFmpeg)", _check_ffmpeg_feature("-filters", "xpsnr"), "auto 范式 B 快速搜 CRF 必需"),
-        ("signalstats / scdet / cropdetect", _check_ffmpeg_feature("-filters", "signalstats"), "auto 第 ② 步轻量体检必需"),
-        ("libvmaf (FFmpeg)", _check_ffmpeg_feature("-filters", "libvmaf"), "VMAF 画质验证必需"),
-        ("SvtAv1EncApp", shutil.which("SvtAv1EncApp") is not None, "ultimate 模式必需"),
-        ("av1an", shutil.which("av1an") is not None, "ultimate 分镜模式必需"),
-    ]
+    report = run_doctor()
 
     table = Table(title=f"vcomp v{__version__} 环境自检")
     table.add_column("组件", style="bold")
     table.add_column("状态", justify="center")
     table.add_column("用途")
 
-    all_ok = True
-    for name, ok, desc in checks:
-        status = "[green]✓ 可用[/green]" if ok else "[red]✗ 缺失[/red]"
-        if not ok:
-            all_ok = False
-        table.add_row(name, status, desc)
+    for item in report["items"]:
+        status = "[green]✓ 可用[/green]" if item["ok"] else "[red]✗ 缺失[/red]"
+        table.add_row(item["name"], status, item["purpose"])
 
     console.print(table)
-    if all_ok:
+    if report["all_ok"]:
         console.print("[bold green]全部组件就绪！auto / practical / ultimate 三种模式均可直接运行。[/bold green]")
+    elif report["core_ok"]:
+        console.print("[yellow]核心组件已就绪 (auto / practical 可用)，仅缺少可选的 ultimate 分镜组件。[/yellow]")
     else:
-        console.print("[yellow]存在缺失组件，请根据提示补装后再使用对应模式。[/yellow]")
+        console.print("[yellow]存在缺失核心组件，请根据提示补装后再使用。[/yellow]")
         raise typer.Exit(code=1)
 
 

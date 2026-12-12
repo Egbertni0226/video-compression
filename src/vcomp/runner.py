@@ -1,10 +1,7 @@
-"""Batch orchestration, 7-step auto pipeline, safe atomic placement, and Rich reporting."""
+"""Batch CLI orchestration and Rich reporting powered by the shared 7-step pipeline."""
 
 from __future__ import annotations
 
-import os
-import shutil
-import time
 from pathlib import Path
 from typing import Literal
 
@@ -14,6 +11,7 @@ from rich.progress import (
     BarColumn,
     Progress,
     SpinnerColumn,
+    TaskID,
     TaskProgressColumn,
     TextColumn,
     TimeElapsedColumn,
@@ -22,13 +20,11 @@ from rich.progress import (
 from rich.table import Table
 
 from vcomp.config import CompressionMode, VcompConfig
-from vcomp.encoders.av1an_av1 import encode_ultimate
-from vcomp.encoders.ffmpeg_av1 import encode_practical
-from vcomp.planner import AdaptivePlan, build_adaptive_plan
-from vcomp.probe import discover_videos, probe_video, should_skip
-from vcomp.searcher import search_optimal_crf
-from vcomp.triage import run_triage
-from vcomp.verifier import verify_output
+from vcomp.pipeline import PipelineCallbacks, execute_video_pipeline
+from vcomp.planner import AdaptivePlan
+from vcomp.probe import discover_videos
+from vcomp.searcher import ProbePoint, SearchResult
+from vcomp.triage import TriageReport
 
 
 class TaskResult(BaseModel):
@@ -36,7 +32,7 @@ class TaskResult(BaseModel):
 
     input_path: Path
     output_path: Path | None = None
-    status: Literal["compressed", "skipped", "failed", "dry_run"]
+    status: Literal["compressed", "skipped", "failed", "dry_run", "cancelled"]
     reason: str = ""
     original_size_bytes: int = 0
     compressed_size_bytes: int = 0
@@ -74,11 +70,6 @@ def resolve_output_path(
     return input_path.parent / "compressed" / f"{input_path.stem}{ext}"
 
 
-def _preserve_timestamps(src: Path, dst: Path) -> None:
-    st = src.stat()
-    os.utime(dst, (st.st_atime, st.st_mtime))
-
-
 def _print_decision_trace(plan: AdaptivePlan, console: Console) -> None:
     owner_labels = {
         "encoder_native": "[green]编码器原生[/green]",
@@ -113,103 +104,63 @@ def compress_single(
     dry_run: bool = False,
     user_overrides: set[str] | None = None,
 ) -> TaskResult:
-    """Probe, (optionally triage/plan/search), encode, verify, and atomically finalize."""
-    try:
-        info = probe_video(input_path)
-    except Exception as exc:
-        return TaskResult(
-            input_path=input_path,
-            status="failed",
-            reason=f"探测失败: {exc}",
-        )
+    """Execute the shared 7-step compression pipeline with Rich terminal output."""
+    progress: Progress | None = None
+    task_id: TaskID | None = None
 
-    skip, skip_reason = should_skip(info, force=config.force)
-    if skip:
-        return TaskResult(
-            input_path=input_path,
-            status="skipped",
-            reason=skip_reason,
-            original_size_bytes=info.size_bytes,
-        )
+    def _stop_progress() -> None:
+        nonlocal progress, task_id
+        if progress is not None:
+            progress.stop()
+            progress = None
+            task_id = None
 
-    effective_cfg = config
-    plan: AdaptivePlan | None = None
+    def _on_triage_start(_info: object) -> None:
+        console.print("[dim]  ② 正在执行轻量体检 (YDIF / 黑边 / Wavelet-MAD 噪点 σ)...[/dim]")
 
-    if config.mode == CompressionMode.AUTO:
-        console.print(f"[dim]  ② 正在执行轻量体检 (YDIF / 黑边 / Wavelet-MAD 噪点 σ)...[/dim]")
-        triage = run_triage(info)
+    def _on_triage_done(triage: TriageReport) -> None:
         console.print(
             f"[dim]     完成 ({triage.elapsed_seconds:.2f}s): "
             f"YDIF中位={triage.ydif_median}, 空间梯度={triage.spatial_energy}, "
             f"平坦区={triage.flat_ratio*100:.0f}%, 噪点σ={triage.noise_sigma}, "
             f"切镜={triage.scene_cuts_per_min}/m, 画像={triage.detected_content}[/dim]"
         )
-        plan = build_adaptive_plan(info, triage, config, user_overrides=user_overrides)
+
+    def _on_plan_done(plan: AdaptivePlan) -> None:
         _print_decision_trace(plan, console)
-        effective_cfg = plan.effective_config
 
-    if dry_run:
-        note = (
-            f"范式={plan.paradigm}, 预设CRF={effective_cfg.crf}, fgs={effective_cfg.film_grain}"
-            if plan is not None
-            else f"{info.video_codec} {info.width}x{info.height} {info.video_bitrate_kbps:.0f} kbps"
-        )
-        return TaskResult(
-            input_path=input_path,
-            output_path=output_path,
-            status="dry_run",
-            reason=note,
-            original_size_bytes=info.size_bytes,
+    def _on_search_start(plan: AdaptivePlan, eff_cfg: VcompConfig) -> None:
+        target_val = plan.target_xpsnr if eff_cfg.search_metric == "xpsnr" else plan.target_vmaf
+        console.print(
+            f"[bold cyan]⑤ 抽样闭环二分搜 CRF[/bold cyan] "
+            f"(目标 {eff_cfg.search_metric.upper()} ≥ {target_val})..."
         )
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = output_path.with_name(
-        f".{output_path.stem}.vcomp_tmp.{effective_cfg.container.value}"
-    )
+    def _on_probe(pt: ProbePoint) -> None:
+        min_part = f" (最差段={pt.min_score:.2f})" if pt.min_score is not None else ""
+        console.print(
+            f"[dim]     探针 CRF {pt.crf:2d} → {pt.metric.upper()}={pt.score:.2f}{min_part} | "
+            f"外推全片 {pt.est_full_mb:.1f} MB ({pt.est_percent:.1f}%) | {pt.elapsed_seconds:.1f}s[/dim]"
+        )
 
-    t0 = time.perf_counter()
-    try:
-        # Step 5: Paradigm B closed-loop sample CRF search
-        if plan is not None and plan.paradigm == "B_sample_search":
-            target_val = (
-                plan.target_xpsnr if effective_cfg.search_metric == "xpsnr" else plan.target_vmaf
-            )
-            console.print(
-                f"[bold cyan]⑤ 抽样闭环二分搜 CRF[/bold cyan] "
-                f"(目标 {effective_cfg.search_metric.upper()} ≥ {target_val})..."
-            )
-            search_res = search_optimal_crf(
-                info,
-                plan,
-                on_probe=lambda pt: console.print(
-                    f"[dim]     探针 CRF {pt.crf:2d} → {pt.metric.upper()}={pt.score:.2f} | "
-                    f"外推全片 {pt.est_full_mb:.1f} MB ({pt.est_percent:.1f}%) | {pt.elapsed_seconds:.1f}s[/dim]"
-                ),
-            )
-            if search_res.aborted_by_size_cap:
-                return TaskResult(
-                    input_path=input_path,
-                    status="skipped",
-                    reason=(
-                        f"抽样预测体积 {search_res.est_full_mb:.1f} MB "
-                        f"({search_res.est_percent:.1f}% > 上限 {effective_cfg.max_encoded_percent:.0f}%)，已中止"
-                    ),
-                    original_size_bytes=info.size_bytes,
-                    elapsed_seconds=time.perf_counter() - t0,
-                )
-            effective_cfg = effective_cfg.model_copy(update={"crf": search_res.best_crf})
-            console.print(
-                f"[bold green]     ★ 锁定 CRF {search_res.best_crf}[/bold green] "
-                f"({search_res.metric.upper()}={search_res.best_score:.2f}, "
-                f"预计 {search_res.est_full_mb:.1f} MB)"
-            )
+    def _on_search_done(sr: SearchResult) -> None:
+        console.print(
+            f"[bold green]     ★ 锁定 CRF {sr.best_crf}[/bold green] "
+            f"({sr.metric.upper()}={sr.best_score:.2f}, 预计 {sr.est_full_mb:.1f} MB)"
+        )
 
-        # Step 6: Execute encoding
-        use_ultimate = effective_cfg.mode == CompressionMode.ULTIMATE or (
+    def _on_encode_start(_cmd: list[str], eff_cfg: VcompConfig, plan: AdaptivePlan | None) -> None:
+        nonlocal progress, task_id
+        use_ultimate = eff_cfg.mode == CompressionMode.ULTIMATE or (
             plan is not None and plan.paradigm == "C_av1an"
         )
-        if not use_ultimate:
-            with Progress(
+        if use_ultimate:
+            console.print(
+                f"[bold magenta]▶ Av1an 极致压制[/bold magenta] {input_path.name} "
+                f"(目标 VMAF {eff_cfg.target_vmaf}, workers={eff_cfg.resolved_workers()})"
+            )
+        else:
+            progress = Progress(
                 SpinnerColumn(),
                 TextColumn("[bold cyan]{task.description}"),
                 BarColumn(),
@@ -218,71 +169,51 @@ def compress_single(
                 TimeRemainingColumn(),
                 console=console,
                 transient=True,
-            ) as progress:
-                task_id = progress.add_task(
-                    f"⑥ 压制 {input_path.name} (CRF {effective_cfg.crf})", total=100.0
-                )
-                encode_practical(
-                    input_path,
-                    tmp_path,
-                    info,
-                    effective_cfg,
-                    on_progress=lambda pct: progress.update(task_id, completed=pct),
-                )
-        else:
-            console.print(
-                f"[bold magenta]▶ Av1an 极致压制[/bold magenta] {input_path.name} "
-                f"(目标 VMAF {effective_cfg.target_vmaf}, workers={effective_cfg.resolved_workers()})"
             )
-            encode_ultimate(input_path, tmp_path, info, effective_cfg)
+            progress.start()
+            task_id = progress.add_task(f"⑥ 压制 {input_path.name} (CRF {eff_cfg.crf})", total=100.0)
 
-        # Step 7: Verification & atomic commit
-        if effective_cfg.verify_vmaf:
+    def _on_encode_progress(pct: float) -> None:
+        if progress is not None and task_id is not None:
+            progress.update(task_id, completed=pct)
+
+    def _on_verify_start(eff_cfg: VcompConfig) -> None:
+        _stop_progress()
+        if eff_cfg.verify_vmaf:
             console.print(f"[dim]  ⑦ 正在计算 VMAF 画质得分: {input_path.name}...[/dim]")
 
-        vr = verify_output(info, tmp_path, run_vmaf=effective_cfg.verify_vmaf)
-        elapsed = time.perf_counter() - t0
-
-        if not vr.valid or vr.output_info is None:
-            if tmp_path.exists():
-                tmp_path.unlink()
-            return TaskResult(
-                input_path=input_path,
-                status="skipped",
-                reason=f"验收未通过，已放弃覆盖: {vr.reason}",
-                original_size_bytes=info.size_bytes,
-                elapsed_seconds=elapsed,
-            )
-
-        _preserve_timestamps(input_path, tmp_path)
-
-        if effective_cfg.replace_original:
-            shutil.move(str(tmp_path), str(output_path))
-            if output_path.resolve() != input_path.resolve() and input_path.exists():
-                input_path.unlink()
-        else:
-            shutil.move(str(tmp_path), str(output_path))
-
-        return TaskResult(
-            input_path=input_path,
-            output_path=output_path,
-            status="compressed",
-            original_size_bytes=info.size_bytes,
-            compressed_size_bytes=vr.output_info.size_bytes,
-            elapsed_seconds=elapsed,
-            vmaf_score=vr.vmaf_score,
+    try:
+        outcome = execute_video_pipeline(
+            input_path,
+            output_path,
+            config,
+            user_overrides=user_overrides,
+            dry_run=dry_run,
+            callbacks=PipelineCallbacks(
+                on_triage_start=_on_triage_start,
+                on_triage_done=_on_triage_done,
+                on_plan_done=_on_plan_done,
+                on_search_start=_on_search_start,
+                on_probe=_on_probe,
+                on_search_done=_on_search_done,
+                on_encode_start=_on_encode_start,
+                on_encode_progress=_on_encode_progress,
+                on_verify_start=_on_verify_start,
+            ),
         )
+    finally:
+        _stop_progress()
 
-    except Exception as exc:
-        if tmp_path.exists():
-            tmp_path.unlink()
-        return TaskResult(
-            input_path=input_path,
-            status="failed",
-            reason=str(exc),
-            original_size_bytes=info.size_bytes,
-            elapsed_seconds=time.perf_counter() - t0,
-        )
+    return TaskResult(
+        input_path=outcome.input_path,
+        output_path=outcome.output_path,
+        status=outcome.status,
+        reason=outcome.reason,
+        original_size_bytes=outcome.original_size_bytes,
+        compressed_size_bytes=outcome.compressed_size_bytes,
+        elapsed_seconds=outcome.elapsed_seconds,
+        vmaf_score=outcome.vmaf_score,
+    )
 
 
 def _format_mb(size_bytes: int) -> str:
@@ -315,6 +246,7 @@ def print_summary_table(results: list[TaskResult], console: Console) -> None:
         "skipped": "[yellow]跳过[/yellow]",
         "failed": "[red]失败[/red]",
         "dry_run": "[cyan]预览[/cyan]",
+        "cancelled": "[yellow]已取消[/yellow]",
     }
 
     total_orig = 0

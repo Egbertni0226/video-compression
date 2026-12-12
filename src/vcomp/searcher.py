@@ -17,9 +17,10 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from vcomp.encoders.ffmpeg_av1 import ProcessCallback, popen_group_kwargs, terminate_process_tree
+from vcomp.deps import detect_system_ram_gb, popen_group_kwargs, terminate_process_tree
+from vcomp.encoders.ffmpeg_av1 import ProcessCallback
 
-from vcomp.planner import AdaptivePlan, detect_system_ram_gb
+from vcomp.planner import AdaptivePlan
 from vcomp.probe import VideoInfo
 from vcomp.profiles import (
     build_color_args,

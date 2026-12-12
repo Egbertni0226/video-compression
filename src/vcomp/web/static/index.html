@@ -281,28 +281,138 @@
 
     .pipeline-rail {
       display: grid;
-      grid-template-columns: repeat(7, 1fr);
+      grid-template-columns: repeat(6, 1fr);
       gap: 6px;
-      margin: 14px 0 16px;
+      margin: 14px 0 12px;
     }
     @media (max-width: 760px) {
       .pipeline-rail { grid-template-columns: repeat(2, 1fr); }
     }
     .step-node {
+      position: relative;
+      text-align: left;
+      font-family: inherit;
+      cursor: pointer;
       border: 1px solid var(--border);
       border-radius: var(--radius-sm);
       padding: 10px 9px;
       background: var(--bg);
-      transition: border-color 160ms var(--ease), background-color 160ms var(--ease);
+      transition: border-color 160ms var(--ease), background-color 160ms var(--ease), box-shadow 160ms var(--ease), transform 140ms var(--ease);
+    }
+    .step-node:hover {
+      border-color: var(--border-strong);
+      background: var(--surface);
+    }
+    .step-node:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
     }
     .step-node.done { background: var(--ok-soft); border-color: rgba(4, 120, 87, 0.3); }
     .step-node.active { background: var(--accent-soft); border-color: var(--accent); }
     .step-node.error { background: var(--err-soft); border-color: rgba(190, 18, 60, 0.35); }
+    .step-node.viewing {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(29, 78, 216, 0.16);
+      background: var(--surface);
+    }
+    .step-node.viewing.done { border-color: var(--ok); box-shadow: 0 0 0 2px rgba(4, 120, 87, 0.16); }
+    .step-node.viewing.active { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(29, 78, 216, 0.22); background: var(--accent-soft); }
+    .step-node.viewing.error { border-color: var(--err); box-shadow: 0 0 0 2px rgba(190, 18, 60, 0.18); }
     .step-title { font-size: var(--text-sm); font-weight: 600; color: var(--text); margin-bottom: 2px; }
-    .step-sub { font-size: var(--text-sm); color: var(--text-muted); }
+    .step-sub { font-size: var(--text-sm); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .step-node.done .step-sub { color: var(--ok); }
     .step-node.active .step-sub { color: var(--accent); font-weight: 600; }
     .step-node.error .step-sub { color: var(--err); font-weight: 600; }
+
+    /* Interactive 7-step module stage */
+    .stage-box {
+      border-top: 1px solid var(--border);
+      padding-top: 14px;
+      margin-top: 6px;
+    }
+    .stage-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+    .stage-title-wrap {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      min-width: 0;
+    }
+    .stage-title {
+      font-size: var(--text-body);
+      font-weight: 700;
+      color: var(--text);
+    }
+    .stage-sub {
+      font-size: var(--text-sm);
+      color: var(--text-muted);
+    }
+    .stage-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .link-btn {
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--accent);
+      font-family: inherit;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      transition: background-color 140ms var(--ease), border-color 140ms var(--ease);
+    }
+    .link-btn:hover { background: var(--accent-soft); border-color: var(--accent); }
+    .kv-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px 16px;
+      padding: 12px 0;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+    }
+    @media (max-width: 760px) {
+      .kv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .kv-label { font-size: var(--text-sm); color: var(--text-muted); margin-bottom: 3px; }
+    .kv-val {
+      font-size: var(--text-body);
+      font-weight: 600;
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+      word-break: break-word;
+    }
+    .kv-val.ok { color: var(--ok); }
+    .kv-val.accent { color: var(--accent); }
+    .kv-val.warn { color: var(--warn); }
+    .stage-note {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-left: 3px solid var(--accent);
+      background: var(--bg);
+      border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+      font-size: var(--text-sm);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    .stage-note.ok { border-left-color: var(--ok); background: var(--ok-soft); }
+    .stage-note.warn { border-left-color: var(--warn); background: var(--warn-soft); }
+    .stage-split {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; animation: none !important; }
+    }
 
     .progress-row {
       display: flex;
@@ -542,11 +652,14 @@
             </div>
           </section>
 
-          <!-- 2. Live 7-Step Execution Pipeline -->
+          <!-- 2. Live 7-Step Execution Pipeline & Interactive Module Stage -->
           <section class="panel-section">
             <div class="section-head">
               <h2 id="activeTitle">执行过程观测</h2>
-              <span class="muted" id="activeParadigm">选中队列中任意视频查看实时体检与参数决策</span>
+              <div class="stage-actions">
+                <button class="link-btn" id="jumpRunningBtn" style="display: none;" onclick="jumpToRunningTask()">回到正在压制的视频</button>
+                <span class="muted" id="activeParadigm">选中队列中任意视频查看实时体检与参数决策</span>
+              </div>
             </div>
 
             <div class="progress-row">
@@ -557,70 +670,26 @@
               <div class="progress-fill" id="progressBar" style="width: 0%;"></div>
             </div>
 
-            <div class="pipeline-rail" id="pipelineRail">
-              <div class="step-node"><div class="step-title">1. 元数据快检</div><div class="step-sub">待执行</div></div>
-              <div class="step-node"><div class="step-title">2. 轻量体检</div><div class="step-sub">待执行</div></div>
-              <div class="step-node"><div class="step-title">3. 四层锁参数</div><div class="step-sub">待执行</div></div>
-              <div class="step-node"><div class="step-title">4. 范式路由</div><div class="step-sub">待执行</div></div>
-              <div class="step-node"><div class="step-title">5. 抽样搜 CRF</div><div class="step-sub">待执行</div></div>
-              <div class="step-node"><div class="step-title">6. 正式压制</div><div class="step-sub">待执行</div></div>
-              <div class="step-node"><div class="step-title">7. 验收落盘</div><div class="step-sub">待执行</div></div>
+            <div class="pipeline-rail" id="pipelineRail" role="tablist" aria-label="6 步自适应压制流程模块">
+              <button type="button" class="step-node" role="tab" onclick="selectStep(0)"><div class="step-title">1. 元数据与体检</div><div class="step-sub">待执行</div></button>
+              <button type="button" class="step-node" role="tab" onclick="selectStep(1)"><div class="step-title">2. 四层锁参数</div><div class="step-sub">待执行</div></button>
+              <button type="button" class="step-node" role="tab" onclick="selectStep(2)"><div class="step-title">3. 范式路由</div><div class="step-sub">待执行</div></button>
+              <button type="button" class="step-node" role="tab" onclick="selectStep(3)"><div class="step-title">4. 抽样搜 CRF</div><div class="step-sub">待执行</div></button>
+              <button type="button" class="step-node" role="tab" onclick="selectStep(4)"><div class="step-title">5. 正式压制</div><div class="step-sub">待执行</div></button>
+              <button type="button" class="step-node" role="tab" onclick="selectStep(5)"><div class="step-title">6. 验收落盘</div><div class="step-sub">待执行</div></button>
             </div>
 
-            <div class="metrics-row">
-              <div>
-                <div class="metric-label">画面动态度 (YDIF)</div>
-                <div class="metric-value" id="mYdif">-</div>
+            <div class="stage-box" id="stepStage">
+              <div class="stage-head">
+                <div class="stage-title-wrap">
+                  <span class="stage-title" id="stageTitle">模块详情</span>
+                  <span class="stage-sub" id="stageSub">点击上方任意步骤卡片，或在压制过程中自动跟随当前模块</span>
+                </div>
+                <div class="stage-actions">
+                  <button class="link-btn" id="followStepBtn" style="display: none;" onclick="resumeStepFollow()">跟随当前步骤</button>
+                </div>
               </div>
-              <div>
-                <div class="metric-label">Wavelet-MAD 噪点 σ</div>
-                <div class="metric-value ok" id="mSigma">-</div>
-              </div>
-              <div>
-                <div class="metric-label">锁定 CRF / 音频</div>
-                <div class="metric-value accent" id="mCrf">-</div>
-              </div>
-              <div>
-                <div class="metric-label">压缩结果</div>
-                <div class="metric-value ok" id="mSave">-</div>
-              </div>
-            </div>
-
-            <div class="tab-bar">
-              <button class="tab-link active" onclick="switchSubTab(event, 'sub-trace')">决策追踪 (DecisionTrace)</button>
-              <button class="tab-link" onclick="switchSubTab(event, 'sub-curve')">抽样搜 CRF 曲线</button>
-              <button class="tab-link" onclick="switchSubTab(event, 'sub-cmd')">实时命令与日志</button>
-            </div>
-
-            <!-- Tab 1: DecisionTrace -->
-            <div id="sub-trace" class="sub-panel active">
-              <div class="table-scroll no-max">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>参数项</th>
-                      <th>锁定值</th>
-                      <th>负责方</th>
-                      <th>层级</th>
-                      <th>依据说明</th>
-                    </tr>
-                  </thead>
-                  <tbody id="traceBody">
-                    <tr><td colspan="5" class="empty-state">选中视频后将自动运行轻量体检并生成四层参数决策追踪单</td></tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <!-- Tab 2: CRF Search Curve -->
-            <div id="sub-curve" class="sub-panel">
-              <div id="curveContainer" class="empty-state">中长片 (≥ 5 分钟) 在智能自适应模式下运行第 5 步抽样搜 CRF 时，此处会实时绘制收敛曲线</div>
-            </div>
-
-            <!-- Tab 3: Command & Logs -->
-            <div id="sub-cmd" class="sub-panel">
-              <div class="cmd-block" id="cmdPreview">尚未生成命令，请先扫描并选中视频</div>
-              <div class="cmd-block log-block" id="logPreview" style="display: none;"></div>
+              <div id="stageBody" class="empty-state">请先扫描并选中视频，系统将按模块实时展示每一步的分析与执行数据</div>
             </div>
           </section>
         </div>
@@ -826,6 +895,18 @@
     let checkedIds = new Set();
     let previewTimer = null;
     let ws = null;
+    let autoFollowRunning = true;
+    let autoFollowStep = true;
+    let inspectedStepIdx = 0;
+
+    const STEP_META = [
+      { title: "第 1 步 · 元数据快检与轻量体检", desc: "完整展示 ffprobe 元数据与多锚点内容体检的全部实测指标，作为后续决策的唯一事实依据" },
+      { title: "第 2 步 · 四层锁参数", desc: "按编码器原生、档位策略表、体检启发式与用户覆盖 4 层顺序锁死除 CRF 外的全部参数" },
+      { title: "第 3 步 · 范式路由", desc: "结合时长、片源复杂度与本机内存，自动分配规则直压、抽样闭环搜参或分镜寻优" },
+      { title: "第 4 步 · 抽样搜 CRF", desc: "多段分层抽样 + Logit-Secant 闭环插值，逼近目标画质下的最小体积 CRF" },
+      { title: "第 5 步 · 正式压制", desc: "执行最终锁定的 SVT-AV1 10-bit / Av1an 压制，实时展示压制进度与预计剩余时间" },
+      { title: "第 6 步 · 验收落盘", desc: "校验时长一致性、体积缩减与全片帧对齐 VMAF，通过后原子落盘并保留原时间戳" },
+    ];
 
     function showError(msg) {
       const el = document.getElementById("errBanner");
@@ -844,6 +925,51 @@
       const s = Math.floor(sec % 60);
       return m > 0 ? (m + " 分 " + String(s).padStart(2, "0") + " 秒") : (s + " 秒");
     }
+
+    function formatEtaClock(sec) {
+      if (sec == null || !isFinite(sec)) return null;
+      const s = Math.max(0, Math.round(sec));
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const r = s % 60;
+      if (h > 0) return h + ":" + String(m).padStart(2, "0") + ":" + String(r).padStart(2, "0");
+      return m + ":" + String(r).padStart(2, "0");
+    }
+
+    function getLiveEncodeEtaSec(t) {
+      if (!t || t.encode_eta_seconds == null) return null;
+      const encStep = (t.step_states && t.step_states[5]) || null;
+      if (!encStep || encStep.state !== "active") return t.encode_eta_seconds;
+      const elapsedSince = t.encode_eta_updated_at ? Math.max(0, Date.now() / 1000 - t.encode_eta_updated_at) : 0;
+      return Math.max(0, t.encode_eta_seconds - elapsedSince);
+    }
+
+    function tickLiveCountdown() {
+      if (!state.is_running || !selectedId) return;
+      const t = state.tasks.find(item => item.id === selectedId);
+      if (!t || t.status !== "running") return;
+      const encStep = t.step_states && t.step_states[5];
+      if (!encStep || encStep.state !== "active") return;
+      const rem = getLiveEncodeEtaSec(t);
+      if (rem == null) return;
+      const clockStr = formatEtaClock(rem);
+      const pctNum = Math.round(t.encode_pct || 0);
+      const nodes = document.querySelectorAll("#pipelineRail .step-node");
+      if (nodes[4]) {
+        const subEl = nodes[4].querySelector(".step-sub");
+        if (subEl) subEl.textContent = pctNum + "% · 剩 " + clockStr;
+      }
+      const progLbl = document.getElementById("progressLabel");
+      if (progLbl) {
+        progLbl.textContent = "正在正式压制 (" + Number(t.encode_pct || 0).toFixed(1) + "%) · 预计剩余 " + clockStr;
+      }
+      const etaEl = document.getElementById("liveEncodeEtaVal");
+      if (etaEl) {
+        etaEl.textContent = clockStr;
+      }
+    }
+
+    setInterval(tickLiveCountdown, 1000);
 
     function switchMainView(view) {
       document.querySelectorAll(".view-panel").forEach(el => el.classList.remove("active"));
@@ -999,6 +1125,14 @@
         selectedId = snap.tasks.length > 0 ? snap.tasks[0].id : null;
       }
 
+      if (snap.is_running && autoFollowRunning) {
+        const runningTask = snap.tasks.find(t => t.status === "running");
+        if (runningTask && runningTask.id !== selectedId) {
+          selectedId = runningTask.id;
+          autoFollowStep = true;
+        }
+      }
+
       renderRunButton();
       renderQueue();
       renderActiveTask();
@@ -1007,8 +1141,13 @@
     function updateTaskInState(taskData) {
       const idx = state.tasks.findIndex(t => t.id === taskData.id);
       if (idx >= 0) state.tasks[idx] = taskData;
+      if (taskData.status === "running" && autoFollowRunning && selectedId !== taskData.id) {
+        selectedId = taskData.id;
+        autoFollowStep = true;
+      }
       renderQueue();
       if (selectedId === taskData.id) renderActiveTask();
+      else updateJumpRunningButton();
     }
 
     function toggleAllChecks(checked) {
@@ -1086,12 +1225,99 @@
     }
 
     async function selectTask(id, triggerPreview = false) {
+      const runningTask = state.tasks.find(t => t.status === "running");
+      if (runningTask && runningTask.id !== id) {
+        autoFollowRunning = false;
+      } else if (runningTask && runningTask.id === id) {
+        autoFollowRunning = true;
+      }
       selectedId = id;
+      autoFollowStep = true;
       renderQueue();
       renderActiveTask();
       if (triggerPreview && !state.is_running) {
         await requestPreview(id, true);
       }
+    }
+
+    function jumpToRunningTask() {
+      const runningTask = state.tasks.find(t => t.status === "running");
+      if (!runningTask) return;
+      autoFollowRunning = true;
+      autoFollowStep = true;
+      selectedId = runningTask.id;
+      renderQueue();
+      renderActiveTask();
+    }
+
+    function updateJumpRunningButton() {
+      const btn = document.getElementById("jumpRunningBtn");
+      if (!btn) return;
+      const runningTask = state.tasks.find(t => t.status === "running");
+      if (runningTask && runningTask.id !== selectedId) {
+        btn.style.display = "inline-block";
+        btn.textContent = "回到正在压制：" + runningTask.name;
+      } else {
+        btn.style.display = "none";
+      }
+    }
+
+    function getUiStepStates(t) {
+      const raw = t.step_states || [];
+      const s0 = raw[0] || { state: "pending", sub: "待执行" };
+      const s1 = raw[1] || { state: "pending", sub: "待执行" };
+      let mState = s0.state;
+      let mSub = s0.sub;
+      if (s0.state === "error" || s1.state === "error") {
+        mState = "error";
+        mSub = s1.state === "error" ? s1.sub : s0.sub;
+      } else if (s0.state === "active" || s1.state === "active") {
+        mState = "active";
+        mSub = s1.state === "active" ? s1.sub : s0.sub;
+      } else if (s1.state === "done") {
+        mState = "done";
+        mSub = s1.sub;
+      } else if (s0.state === "done" && s1.state === "skipped") {
+        mState = "done";
+        mSub = s0.sub + " · 免体检";
+      } else if (s0.state === "done") {
+        mState = "done";
+        mSub = s0.sub;
+      }
+      return [
+        { state: mState, sub: mSub },
+        raw[2] || { state: "pending", sub: "待执行" },
+        raw[3] || { state: "pending", sub: "待执行" },
+        raw[4] || { state: "pending", sub: "待执行" },
+        raw[5] || { state: "pending", sub: "待执行" },
+        raw[6] || { state: "pending", sub: "待执行" },
+      ];
+    }
+
+    function resolveAutoStepIndex(t) {
+      const steps = getUiStepStates(t);
+      const activeIdx = steps.findIndex(s => s.state === "active");
+      if (activeIdx >= 0) return activeIdx;
+      const errIdx = steps.findIndex(s => s.state === "error");
+      if (errIdx >= 0) return errIdx;
+      if (t.status === "completed") return 5;
+      for (let i = steps.length - 1; i >= 0; i--) {
+        if (steps[i].state === "done") return i;
+      }
+      return 0;
+    }
+
+    function selectStep(idx) {
+      inspectedStepIdx = idx;
+      const t = state.tasks.find(item => item.id === selectedId);
+      const liveIdx = t ? resolveAutoStepIndex(t) : 0;
+      autoFollowStep = (idx === liveIdx);
+      renderActiveTask();
+    }
+
+    function resumeStepFollow() {
+      autoFollowStep = true;
+      renderActiveTask();
     }
 
     async function requestPreview(videoId, runTriage) {
@@ -1114,6 +1340,7 @@
     }
 
     function renderActiveTask() {
+      updateJumpRunningButton();
       const t = state.tasks.find(item => item.id === selectedId);
       if (!t) return;
 
@@ -1123,34 +1350,120 @@
       document.getElementById("progressPct").textContent = Math.round(t.progress_pct) + "%";
       document.getElementById("progressBar").style.width = t.progress_pct + "%";
 
+      const uiSteps = getUiStepStates(t);
+      const liveStepIdx = resolveAutoStepIndex(t);
+      if (autoFollowStep) {
+        inspectedStepIdx = liveStepIdx;
+      }
+
       const nodes = document.querySelectorAll("#pipelineRail .step-node");
-      (t.step_states || []).forEach((st, idx) => {
+      uiSteps.forEach((st, idx) => {
         if (!nodes[idx]) return;
-        nodes[idx].className = "step-node" + (st.state !== "pending" && st.state !== "skipped" ? " " + st.state : "");
+        const stateCls = (st.state !== "pending" && st.state !== "skipped") ? (" " + st.state) : "";
+        const viewCls = idx === inspectedStepIdx ? " viewing" : "";
+        nodes[idx].className = "step-node" + stateCls + viewCls;
+        nodes[idx].setAttribute("aria-selected", idx === inspectedStepIdx ? "true" : "false");
         nodes[idx].querySelector(".step-sub").textContent = st.sub;
       });
 
-      document.getElementById("mYdif").textContent = t.triage ? t.triage.ydif_mean.toFixed(2) : "-";
-      document.getElementById("mSigma").textContent = t.triage ? t.triage.noise_sigma.toFixed(2) : "-";
-      document.getElementById("mCrf").textContent =
-        t.effective_crf != null
-          ? ("CRF " + t.effective_crf + " · " + (t.effective_audio_kbps === 0 ? "静音" : (t.effective_audio_kbps || 96) + "k"))
-          : "-";
-      document.getElementById("mSave").textContent =
-        t.compressed_mb != null
-          ? ("-" + t.reduction_pct + "% (" + t.compressed_mb.toFixed(1) + " MB)")
-          : (t.skip_recommended ? "自动跳过" : "待压制");
+      renderStepStage(t, inspectedStepIdx, liveStepIdx, uiSteps);
+    }
 
-      // DecisionTrace table
-      const ownerMap = {
-        encoder_native: ["st-ok", "编码器原生"],
-        vcomp_table: ["st-run", "自研策略表"],
-        vcomp_heuristic: ["st-run", "自研启发式"],
-        user_override: ["st-warn", "用户覆盖"],
-      };
-      const traceBody = document.getElementById("traceBody");
-      if (t.traces && t.traces.length) {
-        traceBody.innerHTML = t.traces.map(tr => {
+    function renderStepStage(t, idx, liveStepIdx, uiSteps) {
+      const meta = STEP_META[idx] || STEP_META[0];
+      const st = (uiSteps && uiSteps[idx]) || { state: "pending", sub: "待执行" };
+      document.getElementById("stageTitle").textContent = meta.title;
+      document.getElementById("stageSub").textContent = meta.desc;
+
+      const followBtn = document.getElementById("followStepBtn");
+      if (t.status === "running" && !autoFollowStep && idx !== liveStepIdx) {
+        followBtn.style.display = "inline-block";
+        followBtn.textContent = "跟随当前步骤 (第 " + (liveStepIdx + 1) + " 步)";
+      } else {
+        followBtn.style.display = "none";
+      }
+
+      const body = document.getElementById("stageBody");
+      body.className = "";
+
+      if (idx === 0) {
+        // Merged Step 1 & 2: Complete Probe Metadata + Lightweight Triage Parameter Table
+        const pm = t.probe_meta || {};
+        const tr = t.triage;
+        const contentMap = { live: "常规实拍 (live)", low_motion: "低动态静景 (low_motion)", anime: "2D 动漫 (anime)", screen: "录屏 / PPT (screen)" };
+        const colorDesc = [pm.color_primaries, pm.color_transfer, pm.color_space, pm.color_range].filter(Boolean).join(" / ") || "未标注 (默认 SDR)";
+        const fpsDesc = Number(t.fps || 0).toFixed(3) + " fps" + (pm.r_fps ? (" (r_fps=" + Number(pm.r_fps).toFixed(3) + ")") : "") + (pm.is_vfr ? " · VFR 可变帧率" : " · CFR 恒定帧率");
+        const resDesc = t.width + "×" + t.height + ((pm.display_width && (pm.display_width !== t.width || pm.display_height !== t.height)) ? (" → 显示 " + pm.display_width + "×" + pm.display_height) : "");
+        const audioDesc = t.audio_codec
+          ? (t.audio_codec.toUpperCase() + " · " + Math.round(t.audio_bitrate_kbps || 0) + " kbps · " + (pm.audio_channels || 0) + " 声道" + ((pm.audio_stream_count || 1) > 1 ? (" · 共 " + pm.audio_stream_count + " 条音轨") : ""))
+          : "无音轨";
+        const subsDesc = (pm.subtitle_streams && pm.subtitle_streams.length) ? pm.subtitle_streams.join(", ") : "无";
+
+        const rows = [
+          ["元数据", "分辨率 / 旋转 / SAR", resDesc + " · 旋转 " + (pm.rotation || 0) + "° · SAR " + (pm.sar || "1:1") + (pm.is_anamorphic ? " (非方形像素)" : ""), "编码像素尺寸与显示宽高比"],
+          ["元数据", "帧率与时间模式", fpsDesc, pm.is_vfr ? "可变帧率源，压制与验收自动开启 VFR 对齐保护" : "恒定帧率源"],
+          ["元数据", "源视频编码 / 像素格式", (t.video_codec || "-").toUpperCase() + " · " + (pm.pix_fmt || "-"), "原始视频编解码标准与色度采样位深"],
+          ["元数据", "源视频码率 / BPP", Math.round(t.video_bitrate_kbps || 0) + " kbps · BPP = " + (pm.bpp != null ? Number(pm.bpp).toFixed(4) : "-"), "每像素每帧比特数，用于判断码率冗余与跳过门槛"],
+          ["元数据", "文件体积 / 时长", t.size_mb.toFixed(2) + " MB (" + t.size_bytes.toLocaleString() + " B) · " + formatDuration(t.duration), "源文件物理体积与总时长"],
+          ["元数据", "色彩空间 / HDR / 场序", colorDesc + (pm.is_hdr ? " · HDR" : " · SDR") + (pm.field_order ? (" · 场序 " + pm.field_order) : ""), pm.is_hdr ? "自动透传 HDR 色彩与元数据并开启暗部保护" : "标准 SDR 色彩管道"],
+          ["元数据", "源音频规格", audioDesc, "用于音频自动分档并严格禁止升码"],
+          ["元数据", "字幕 / 章节 / 编码器标记", "字幕: " + subsDesc + " · 章节: " + (pm.has_chapters ? "有" : "无") + (pm.encoder_tag ? (" · " + pm.encoder_tag) : ""), t.is_hw_bloated ? "检测到剪映/硬件高码率编码特征 (Hw=1)，压缩空间极大" : (t.skip_recommended ? ("建议跳过: " + t.skip_reason) : "快检通过")],
+        ];
+
+        if (tr) {
+          const anchors = tr.segment_stats ? tr.segment_stats.length : 0;
+          rows.push(
+            ["轻量体检", "片源画像 / 体检耗时", (contentMap[tr.detected_content] || tr.detected_content) + " · " + tr.elapsed_seconds.toFixed(2) + "s" + (anchors ? (" (" + anchors + " 锚点)") : ""), "决定是否启用录屏 VFR、动漫防色带或低动态策略"],
+            ["轻量体检", "画面动态度 (YDIF)", "均值 " + tr.ydif_mean.toFixed(2) + " · 中位 " + tr.ydif_median.toFixed(2) + " · 峰值 " + (tr.ydif_max != null ? tr.ydif_max.toFixed(2) : "-"), "相邻帧亮度绝对差，衡量画面运动剧烈程度"],
+            ["轻量体检", "Wavelet-MAD 噪点 σ", tr.noise_sigma.toFixed(2), tr.noise_sigma < 4.0 ? "σ < 4.0 干净数码源，关闭 FGS 省 ~6% 且提速 44%" : "中高噪点/胶片源，自动启用 FGS 颗粒降噪"],
+            ["轻量体检", "空间纹理 / 平坦块 / 饱和度", "能量 " + (tr.spatial_energy != null ? tr.spatial_energy.toFixed(2) : "-") + " · 平坦占比 " + (tr.flat_ratio != null ? (tr.flat_ratio * 100).toFixed(1) + "%" : "-") + " · 饱和度 " + (tr.sat_mean != null ? tr.sat_mean.toFixed(1) : "-"), "用于区分 2D 动漫平坦色块与高纹理实拍画面"],
+            ["轻量体检", "亮度 YAVG / 暗帧占比", "YAVG " + (tr.yavg_mean != null ? tr.yavg_mean.toFixed(1) : "-") + " · 暗帧占比 " + (tr.dark_frame_ratio != null ? (tr.dark_frame_ratio * 100).toFixed(1) + "%" : "-"), (tr.dark_frame_ratio >= 0.3 || tr.yavg_mean < 85) ? "暗场比例高，自动启用 variance-boost 护暗部" : "亮度充足，关闭 variance-boost 省 ~10% 体积"],
+            ["轻量体检", "切镜频率 / 重复帧占比", (tr.scene_cuts_per_min || 0).toFixed(2) + " 次/分 · 重复帧 " + ((tr.duplicate_ratio || 0) * 100).toFixed(1) + "%", "辅助识别高频切镜与录屏静止帧"],
+            ["轻量体检", "黑边裁切 / 隔行扫描", (tr.detected_crop ? (tr.detected_crop + " (黑边 " + ((tr.black_bar_ratio || 0) * 100).toFixed(1) + "%)") : "无显著黑边") + " · " + (tr.is_interlaced ? ("隔行 (" + tr.interlace_scan_type + ")") : "逐行 (progressive)"), tr.is_interlaced ? "检测到隔行源，压制时自动插入去隔行滤镜" : "逐行扫描源无需去隔行"]
+          );
+        } else {
+          const triageNote = st.state === "active"
+            ? "正在多锚点抽样提取动态度 (YDIF)、噪点 σ、亮度、黑边与纹理特征..."
+            : "尚未运行轻量体检（手动模式跳过，或选中视频后自动执行）";
+          rows.push(["轻量体检", "体检状态", st.sub || "待执行", triageNote]);
+        }
+
+        const tableHtml = rows.map(([cat, name, val, desc]) => {
+          const badgeCls = cat === "元数据" ? "st-skip" : "st-run";
+          return (
+            "<tr>" +
+              '<td><span class="st ' + badgeCls + '">' + cat + "</span></td>" +
+              '<td class="nowrap"><strong>' + escapeHtml(name) + "</strong></td>" +
+              "<td>" + escapeHtml(val) + "</td>" +
+              "<td>" + escapeHtml(desc) + "</td>" +
+            "</tr>"
+          );
+        }).join("");
+
+        body.innerHTML =
+          '<div class="table-scroll no-max"><table>' +
+            '<thead><tr><th>来源</th><th>参数项</th><th>实测值</th><th>说明</th></tr></thead>' +
+            '<tbody>' + tableHtml + '</tbody>' +
+          '</table></div>';
+        return;
+      }
+
+      if (idx === 1) {
+        // Step 2 (merged): 4-Layer DecisionTrace
+        const ownerMap = {
+          encoder_native: ["st-ok", "编码器原生"],
+          vcomp_table: ["st-run", "自研策略表"],
+          vcomp_heuristic: ["st-run", "自研启发式"],
+          user_override: ["st-warn", "用户覆盖"],
+        };
+        if (!t.traces || !t.traces.length) {
+          body.className = "empty-state";
+          body.textContent = st.state === "active"
+            ? "正在生成四层参数决策追踪单..."
+            : (t.skip_recommended ? t.skip_reason : "当前模式未生成四层决策记录（手动参数直接生效）");
+          return;
+        }
+        const rows = t.traces.map(tr => {
           const [cls, lbl] = ownerMap[tr.owner] || ["st-skip", tr.owner];
           return (
             "<tr>" +
@@ -1162,35 +1475,116 @@
             "</tr>"
           );
         }).join("");
-      } else {
-        traceBody.innerHTML = '<tr><td colspan="5" class="empty-state">' + (t.skip_recommended ? escapeHtml(t.skip_reason) : "暂无决策记录") + "</td></tr>";
+        body.innerHTML =
+          '<div class="table-scroll no-max"><table>' +
+            '<thead><tr><th>参数项</th><th>锁定值</th><th>负责方</th><th>层级</th><th>依据说明</th></tr></thead>' +
+            '<tbody>' + rows + '</tbody>' +
+          '</table></div>';
+        return;
       }
 
-      // Probe curve SVG
-      renderProbeCurve(t);
+      if (idx === 2) {
+        // Step 3 (merged): Paradigm Routing
+        const pMap = {
+          A_heuristic: "范式 A · 规则直压",
+          B_sample_search: "范式 B · 抽样闭环搜 CRF",
+          C_av1an: "范式 C · Av1an 分镜寻优",
+        };
+        const audioStr = t.effective_audio_kbps === 0 ? "静音 (-an)" : ((t.effective_audio_kbps || 64) + " kbps Opus");
+        body.innerHTML =
+          '<div class="kv-grid">' +
+            '<div><div class="kv-label">选定范式</div><div class="kv-val accent">' + escapeHtml(pMap[t.paradigm] || st.sub || "待路由") + '</div></div>' +
+            '<div><div class="kv-label">初始 / 锁定 CRF</div><div class="kv-val">' + (t.effective_crf != null ? ("CRF " + t.effective_crf) : "-") + '</div></div>' +
+            '<div><div class="kv-label">音频策略</div><div class="kv-val">' + escapeHtml(audioStr) + '</div></div>' +
+            '<div><div class="kv-label">源片时长</div><div class="kv-val">' + formatDuration(t.duration) + '</div></div>' +
+          '</div>' +
+          '<div class="stage-note">' + escapeHtml(t.paradigm_reason || "等待完成前置体检后自动分配压缩范式") + '</div>';
+        return;
+      }
 
-      // Command & logs
-      document.getElementById("cmdPreview").textContent = t.command_preview || "尚未生成 FFmpeg 命令";
-      const logEl = document.getElementById("logPreview");
-      if (t.logs && t.logs.length) {
-        logEl.style.display = "block";
-        logEl.textContent = t.logs.join("\n");
-        logEl.scrollTop = logEl.scrollHeight;
+      if (idx === 3) {
+        // Step 4 (merged): Probe Search Curve & Table
+        if (!t.probes || !t.probes.length) {
+          body.className = "empty-state";
+          if (st.state === "active") {
+            body.textContent = "正在并行抽取代表性片段并运行 Logit-Secant 探针搜索，首轮结果即将返回...";
+          } else if (t.paradigm === "A_heuristic" || st.state === "skipped") {
+            body.textContent = "当前模式已跳过抽样寻优，直接使用锁定参数进入正式压制";
+          } else {
+            body.textContent = "进入抽样搜 CRF 后，此处会实时绘制每轮探针的收敛曲线与体积预测表";
+          }
+          return;
+        }
+        const probeRows = t.probes.map((p, i) => {
+          const isBest = p.crf === t.effective_crf;
+          return (
+            '<tr class="' + (isBest ? 'selected' : '') + '">' +
+              '<td>第 ' + (i + 1) + ' 轮</td>' +
+              '<td><strong>CRF ' + p.crf + '</strong>' + (isBest ? ' · 锁定' : '') + '</td>' +
+              '<td>' + p.metric.toUpperCase() + ' ' + p.score.toFixed(2) + '</td>' +
+              '<td class="num">' + p.est_full_mb.toFixed(2) + ' MB (' + p.est_percent.toFixed(1) + '%)</td>' +
+              '<td class="num">' + p.elapsed_seconds.toFixed(1) + 's</td>' +
+            '</tr>'
+          );
+        }).join("");
+        body.innerHTML =
+          '<div class="stage-split">' +
+            renderProbeCurveSvg(t) +
+            '<div class="table-scroll no-max"><table>' +
+              '<thead><tr><th>轮次</th><th>探针 CRF</th><th>实测画质</th><th class="num">外推全片体积</th><th class="num">单轮耗时</th></tr></thead>' +
+              '<tbody>' + probeRows + '</tbody>' +
+            '</table></div>' +
+          '</div>';
+        return;
+      }
+
+      if (idx === 4) {
+        // Step 5 (merged): Active Encoding Progress & Live ETA Countdown (no raw command/log blocks)
+        const audioStr = t.effective_audio_kbps === 0 ? "静音" : ((t.effective_audio_kbps || 64) + "k Opus");
+        const remSec = getLiveEncodeEtaSec(t);
+        let etaDisplay = "-";
+        if (st.state === "done") etaDisplay = "已完成";
+        else if (st.state === "active") etaDisplay = remSec != null ? formatEtaClock(remSec) : "估算中...";
+        const noteCls = st.state === "done" ? "ok" : "";
+        const noteText = st.state === "done"
+          ? "正式压制已完成，已进入验收落盘阶段。"
+          : (st.state === "active"
+              ? ("正在使用锁定参数压制中（CRF " + (t.effective_crf != null ? t.effective_crf : "-") + " · " + escapeHtml(audioStr) + "）" + (remSec != null ? ("，预计剩余 " + formatEtaClock(remSec)) : "，正在估算剩余时间..."))
+              : "等待前置步骤完成后自动开始正式压制。");
+        body.innerHTML =
+          '<div class="kv-grid">' +
+            '<div><div class="kv-label">压制进度</div><div class="kv-val accent">' + (st.state === "active" ? (Number(t.encode_pct || 0).toFixed(1) + "%") : escapeHtml(st.sub)) + '</div></div>' +
+            '<div><div class="kv-label">预计剩余时间</div><div class="kv-val accent" id="liveEncodeEtaVal">' + escapeHtml(etaDisplay) + '</div></div>' +
+            '<div><div class="kv-label">最终锁定 CRF</div><div class="kv-val">' + (t.effective_crf != null ? ("CRF " + t.effective_crf) : "-") + '</div></div>' +
+            '<div><div class="kv-label">音频编码</div><div class="kv-val">' + escapeHtml(audioStr) + '</div></div>' +
+          '</div>' +
+          '<div class="stage-note ' + noteCls + '" id="liveEncodeNote">' + noteText + '</div>';
+        return;
+      }
+
+      // Step 6 (merged): Verification & Atomic Commit
+      if (t.status === "completed" && t.compressed_mb != null) {
+        const vmafVal = t.vmaf_score != null ? t.vmaf_score.toFixed(2) : "未开启复测";
+        body.innerHTML =
+          '<div class="kv-grid">' +
+            '<div><div class="kv-label">原体积 → 压制后</div><div class="kv-val">' + t.size_mb.toFixed(2) + ' → ' + t.compressed_mb.toFixed(2) + ' MB</div></div>' +
+            '<div><div class="kv-label">空间缩减</div><div class="kv-val ok">-' + (t.reduction_pct || 0).toFixed(1) + '%</div></div>' +
+            '<div><div class="kv-label">全片实测 VMAF</div><div class="kv-val accent">' + vmafVal + '</div></div>' +
+            '<div><div class="kv-label">总耗时</div><div class="kv-val">' + formatDuration(t.elapsed_seconds) + '</div></div>' +
+          '</div>' +
+          '<div class="stage-note ok">验收通过并已原子落盘：<strong>' + escapeHtml(t.output_path || "-") + '</strong></div>';
+      } else if (st.state === "active") {
+        body.className = "empty-state";
+        body.textContent = t.status_text || "正在校验视频完整性并计算全片帧对齐 VMAF...";
+      } else if (t.status === "failed" || t.status === "cancelled" || st.state === "error") {
+        body.innerHTML = '<div class="stage-note warn">' + escapeHtml(t.status_text || "任务未完成") + '</div>';
       } else {
-        logEl.style.display = "none";
+        body.className = "empty-state";
+        body.textContent = "等待压制完成后执行完整性校验、体积防膨胀检查与 VMAF 验收";
       }
     }
 
-    function renderProbeCurve(t) {
-      const box = document.getElementById("curveContainer");
-      if (!t.probes || t.probes.length === 0) {
-        box.className = "empty-state";
-        box.innerHTML = t.paradigm === "A_heuristic"
-          ? "当前视频为短片 (&lt; 5 分钟)，已走范式 A 直接确定 CRF，无需抽样搜索"
-          : "中长片 (≥ 5 分钟) 运行第 5 步抽样搜 CRF 时，此处会实时绘制收敛曲线";
-        return;
-      }
-      box.className = "";
+    function renderProbeCurveSvg(t) {
       const pts = [...t.probes].sort((a, b) => a.crf - b.crf);
       const minCrf = Math.min(...pts.map(p => p.crf)) - 2;
       const maxCrf = Math.max(...pts.map(p => p.crf)) + 2;
@@ -1213,13 +1607,14 @@
         );
       }).join("");
 
-      box.innerHTML =
+      return (
         '<svg class="chart" viewBox="0 0 720 210" xmlns="http://www.w3.org/2000/svg">' +
         '<line x1="60" y1="20" x2="60" y2="176" stroke="#cbd5e1" stroke-width="1.2"/>' +
         '<line x1="60" y1="176" x2="690" y2="176" stroke="#cbd5e1" stroke-width="1.2"/>' +
         '<polyline fill="none" stroke="#1d4ed8" stroke-width="2.2" points="' + poly + '"/>' +
         dots +
-        "</svg>";
+        "</svg>"
+      );
     }
 
     async function toggleRun() {
@@ -1234,6 +1629,9 @@
         return;
       }
       const { config, overrides } = collectConfigPayload();
+      autoFollowRunning = true;
+      autoFollowStep = true;
+      selectedId = ids[0];
       try {
         const res = await fetch("/api/start", {
           method: "POST",

@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-import os
-import signal
 import subprocess
-import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from vcomp.config import ContainerFormat, VcompConfig
+from vcomp.deps import popen_group_kwargs, terminate_process_tree
 from vcomp.probe import VideoInfo
 from vcomp.profiles import (
     build_audio_args,
@@ -23,47 +21,6 @@ from vcomp.profiles import (
 
 ProgressCallback = Callable[[float], None]
 ProcessCallback = Callable[[subprocess.Popen[Any]], None]
-
-
-def popen_group_kwargs() -> dict[str, Any]:
-    """Return cross-platform Popen kwargs to isolate subprocess in its own process group."""
-    if sys.platform == "win32":
-        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)}
-    return {"start_new_session": True}
-
-
-def terminate_process_tree(proc: subprocess.Popen[Any]) -> None:
-    """Force-terminate a subprocess and all of its child workers on macOS, Linux, and Windows."""
-    if proc.poll() is not None:
-        return
-    try:
-        if sys.platform == "win32":
-            subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                capture_output=True,
-                check=False,
-            )
-            try:
-                proc.terminate()
-            except OSError:
-                pass
-        else:
-            try:
-                os.killpg(proc.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                return
-            try:
-                proc.wait(timeout=1.5)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-    except Exception:
-        try:
-            proc.kill()
-        except OSError:
-            pass
 
 
 def build_ffmpeg_command(

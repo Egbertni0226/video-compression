@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -57,6 +59,175 @@ def missing_dependencies(include_ultimate: bool = False) -> list[str]:
     if include_ultimate:
         required.extend(["av1an", "SvtAv1EncApp"])
     return [tool for tool in required if shutil.which(tool) is None]
+
+
+def detect_system_ram_gb() -> float | None:
+    """Detect total physical RAM in GB across macOS, Windows, and Linux."""
+    if sys.platform == "darwin":
+        res = subprocess.run(
+            ["sysctl", "-n", "hw.memsize"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip().isdigit():
+            return round(int(res.stdout.strip()) / (1024**3), 1)
+    elif sys.platform == "win32":
+        class _MemoryStatusEx(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        status = _MemoryStatusEx()
+        status.dwLength = ctypes.sizeof(_MemoryStatusEx)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):  # type: ignore[attr-defined]
+            return round(status.ullTotalPhys / (1024**3), 1)
+    else:
+        meminfo = Path("/proc/meminfo")
+        if meminfo.exists():
+            for line in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.startswith("MemTotal:"):
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        return round(int(parts[1]) / (1024**2), 1)
+    return None
+
+
+def popen_group_kwargs() -> dict[str, Any]:
+    """Return cross-platform Popen kwargs to isolate subprocess in its own process group."""
+    if sys.platform == "win32":
+        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)}
+    return {"start_new_session": True}
+
+
+def terminate_process_tree(proc: subprocess.Popen[Any]) -> None:
+    """Force-terminate a subprocess and all of its child workers on macOS, Linux, and Windows."""
+    if proc.poll() is not None:
+        return
+    try:
+        if sys.platform == "win32":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                check=False,
+            )
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        else:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                return
+            try:
+                proc.wait(timeout=1.5)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+    except Exception:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+def check_ffmpeg_feature(flag: str, keyword: str) -> bool:
+    """Check whether local FFmpeg advertises a given encoder or filter."""
+    if shutil.which("ffmpeg") is None:
+        return False
+    res = subprocess.run(
+        ["ffmpeg", "-hide_banner", flag],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return res.returncode == 0 and keyword in res.stdout
+
+
+def run_doctor(ram_gb: float | None = None) -> dict[str, Any]:
+    """Unified environment self-check shared by CLI `vcomp doctor` and Web Studio."""
+    ensure_local_bin_on_path()
+    detected_ram = ram_gb if ram_gb is not None else detect_system_ram_gb()
+    rows = [
+        {
+            "name": "ffmpeg / ffprobe",
+            "ok": shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None,
+            "required": True,
+            "detail": shutil.which("ffmpeg") or "未安装",
+            "purpose": "核心转码、元数据快检与多点内容体检",
+        },
+        {
+            "name": "libsvtav1",
+            "ok": check_ffmpeg_feature("-encoders", "libsvtav1"),
+            "required": True,
+            "detail": "FFmpeg 内置 SVT-AV1",
+            "purpose": "auto / practical 主力编码器（原生支持 scm=2 / aq-mode=2 / variance-boost）",
+        },
+        {
+            "name": "libopus",
+            "ok": check_ffmpeg_feature("-encoders", "libopus"),
+            "required": True,
+            "detail": "FFmpeg 内置",
+            "purpose": "听觉透明音频压缩与录屏 32k 单声道 VOIP",
+        },
+        {
+            "name": "xpsnr",
+            "ok": check_ffmpeg_feature("-filters", "xpsnr"),
+            "required": True,
+            "detail": "FFmpeg 原生滤镜",
+            "purpose": "范式 B 快速闭环搜 CRF（内置 yuv420p 位深对齐修复）",
+        },
+        {
+            "name": "signalstats / scdet / cropdetect",
+            "ok": check_ffmpeg_feature("-filters", "signalstats"),
+            "required": True,
+            "detail": "FFmpeg 原生滤镜",
+            "purpose": "第 2 步多锚点轻量动态度、切镜与黑边体检",
+        },
+        {
+            "name": "libvmaf",
+            "ok": check_ffmpeg_feature("-filters", "libvmaf"),
+            "required": True,
+            "detail": "FFmpeg 内置",
+            "purpose": "全片或抽样感知画质验收（支持 harmonic_mean）",
+        },
+        {
+            "name": "av1an",
+            "ok": shutil.which("av1an") is not None,
+            "required": False,
+            "detail": shutil.which("av1an") or "未安装（仅 ultimate 模式需要）",
+            "purpose": "可选 · 极致分镜模式切片与目标质量调度（不影响 auto / practical）",
+        },
+        {
+            "name": "SvtAv1EncApp",
+            "ok": shutil.which("SvtAv1EncApp") is not None,
+            "required": False,
+            "detail": shutil.which("SvtAv1EncApp") or "未安装（仅 ultimate 模式需要）",
+            "purpose": "可选 · 供 av1an 调用的独立编码程序（auto / practical 使用 FFmpeg 内置 libsvtav1）",
+        },
+    ]
+    core_ok = all(r["ok"] for r in rows if r["required"])
+    ultimate_ok = all(r["ok"] for r in rows if not r["required"])
+    return {
+        "platform": os.name,
+        "ram_gb": detected_ram,
+        "cpu_cores": os.cpu_count() or 0,
+        "core_ok": core_ok,
+        "ultimate_ok": ultimate_ok,
+        "all_ok": core_ok and ultimate_ok,
+        "items": rows,
+    }
 
 
 def _download_file(

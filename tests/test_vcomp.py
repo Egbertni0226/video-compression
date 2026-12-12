@@ -13,8 +13,10 @@ from vcomp.config import (
     load_config,
     save_config,
 )
+from vcomp.deps import detect_system_ram_gb, run_doctor
 from vcomp.encoders.av1an_av1 import build_av1an_command
 from vcomp.encoders.ffmpeg_av1 import build_ffmpeg_command
+from vcomp.pipeline import execute_video_pipeline
 from vcomp.planner import _select_stratified_timestamps, build_adaptive_plan
 from vcomp.probe import VideoInfo, _detect_true_vfr, _parse_side_data, discover_videos, should_skip
 from vcomp.profiles import (
@@ -29,6 +31,7 @@ from vcomp.profiles import (
 from vcomp.runner import resolve_output_path
 from vcomp.searcher import ProbePoint, _aggregate_segment_scores, _predict_next_crf_secant
 from vcomp.triage import SegmentStat, TriageReport, _needs_idet_check, _parse_idet_counts, _triage_anchor_plan, classify_content
+from vcomp.verifier import _vmaf_subsample_for_duration
 
 
 def _sample_info(**overrides: object) -> VideoInfo:
@@ -623,3 +626,48 @@ def test_step5_harmonic_pooling_and_secant_trust_region() -> None:
     ]
     interp_crf = _predict_next_crf_secant(bracket_probes, target=93.5, metric="vmaf", low_crf=31, high_crf=35)
     assert 34 <= interp_crf <= 35
+
+
+def test_unified_pipeline_doctor_and_verifier_subsampling(tmp_path: Path) -> None:
+    import threading
+
+    # 1. Unified doctor report from deps.py
+    doc = run_doctor()
+    assert doc["core_ok"] is True
+    assert len(doc["items"]) >= 6
+    assert detect_system_ram_gb() is not None
+
+    # 2. Long-video VMAF verification subsampling tiers
+    assert _vmaf_subsample_for_duration(120.0) == 1
+    assert _vmaf_subsample_for_duration(600.0) == 3
+    assert _vmaf_subsample_for_duration(2400.0) == 5
+
+    # 3. Unified pipeline handles skip, dry_run, and cancellation cleanly
+    av1_compact = _sample_info(width=544, height=960, video_codec="av1", video_bitrate_kbps=150.0)
+    skip_out = execute_video_pipeline(
+        av1_compact.path, tmp_path / "out.mp4", VcompConfig(), info=av1_compact
+    )
+    assert skip_out.status == "skipped"
+
+    h264_info = _sample_info(duration=15.0)
+    dry_out = execute_video_pipeline(
+        h264_info.path,
+        tmp_path / "out.mp4",
+        VcompConfig(mode=CompressionMode.AUTO),
+        info=h264_info,
+        cached_triage=TriageReport(ydif_mean=8.0, ydif_median=7.0),
+        dry_run=True,
+    )
+    assert dry_out.status == "dry_run"
+    assert dry_out.plan is not None and dry_out.plan.paradigm == "A_heuristic"
+
+    cancel_ev = threading.Event()
+    cancel_ev.set()
+    cancel_out = execute_video_pipeline(
+        h264_info.path,
+        tmp_path / "out.mp4",
+        VcompConfig(mode=CompressionMode.AUTO),
+        info=h264_info,
+        cancel_event=cancel_ev,
+    )
+    assert cancel_out.status == "cancelled"

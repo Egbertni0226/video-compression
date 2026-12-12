@@ -17,14 +17,14 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from vcomp.config import CompressionMode, VcompConfig
-from vcomp.encoders.av1an_av1 import encode_ultimate
-from vcomp.encoders.ffmpeg_av1 import build_ffmpeg_command, encode_practical, terminate_process_tree
-from vcomp.planner import DecisionEntry, build_adaptive_plan, detect_system_ram_gb
+from vcomp.deps import detect_system_ram_gb, run_doctor, terminate_process_tree
+from vcomp.encoders.ffmpeg_av1 import build_ffmpeg_command
+from vcomp.pipeline import PipelineCallbacks, execute_video_pipeline
+from vcomp.planner import AdaptivePlan, DecisionEntry, build_adaptive_plan
 from vcomp.probe import VideoInfo, discover_videos, probe_video, should_skip
 from vcomp.runner import resolve_output_path
-from vcomp.searcher import ProbePoint, search_optimal_crf
+from vcomp.searcher import ProbePoint, SearchResult
 from vcomp.triage import TriageReport, run_triage
-from vcomp.verifier import verify_output
 
 
 class StepState(BaseModel):
@@ -53,6 +53,7 @@ class VideoTaskState(BaseModel):
     is_hw_bloated: bool = False
     skip_recommended: bool = False
     skip_reason: str = ""
+    probe_meta: dict[str, Any] = Field(default_factory=dict)
 
     status: Literal["queued", "running", "completed", "skipped", "failed", "cancelled"] = "queued"
     progress_pct: float = 0.0
@@ -68,6 +69,9 @@ class VideoTaskState(BaseModel):
     effective_crf: int | None = None
     effective_audio_kbps: int | None = None
     command_preview: str = ""
+    encode_pct: float = 0.0
+    encode_eta_seconds: float | None = None
+    encode_eta_updated_at: float | None = None
 
     output_path: str | None = None
     compressed_mb: float | None = None
@@ -196,6 +200,31 @@ class StudioManager:
                 is_hw_bloated=info.is_hw_bloated,
                 skip_recommended=skip,
                 skip_reason=skip_reason,
+                probe_meta={
+                    "display_width": info.display_width,
+                    "display_height": info.display_height,
+                    "r_fps": round(info.r_fps, 3),
+                    "is_vfr": info.is_vfr,
+                    "bpp": round(info.bpp, 4),
+                    "pix_fmt": info.pix_fmt,
+                    "is_hdr": info.is_hdr,
+                    "color_primaries": info.color_primaries,
+                    "color_transfer": info.color_transfer,
+                    "color_space": info.color_space,
+                    "color_range": info.color_range,
+                    "mastering_display": info.mastering_display,
+                    "content_light": info.content_light,
+                    "rotation": info.rotation,
+                    "sar": info.sar,
+                    "is_anamorphic": info.is_anamorphic,
+                    "field_order": info.field_order,
+                    "has_audio": info.has_audio,
+                    "audio_channels": info.audio_channels,
+                    "audio_stream_count": info.audio_stream_count,
+                    "subtitle_streams": info.subtitle_streams,
+                    "has_chapters": info.has_chapters,
+                    "encoder_tag": info.encoder_tag,
+                },
                 status="skipped" if skip else "queued",
                 progress_pct=100.0 if skip else 0.0,
                 status_text=skip_reason if skip else "就绪，点击开始压缩或切换查看决策预览",
@@ -369,10 +398,25 @@ class StudioManager:
         with self._lock:
             task = self._tasks[tid]
             info = self._infos[tid]
+            cached_triage = self._triages.get(tid)
             root_dir = self._scan_root
 
-        skip, skip_reason = should_skip(info, force=config.force)
-        if skip:
+        out_path = resolve_output_path(info.path, root_dir, config)
+        last_emit = 0.0
+        base_pct = 20.0
+        span_pct = 72.0
+        enc_start_mono = 0.0
+        smoothed_eta: float | None = None
+
+        def _fmt_eta_short(sec: float) -> str:
+            s = max(0, int(round(sec)))
+            h, rem = divmod(s, 3600)
+            m, sec_part = divmod(rem, 60)
+            if h > 0:
+                return f"{h}:{m:02d}:{sec_part:02d}"
+            return f"{m}:{sec_part:02d}"
+
+        def _on_skip(_info: VideoInfo, skip_reason: str) -> None:
             with self._lock:
                 task.status = "skipped"
                 task.progress_pct = 100.0
@@ -380,13 +424,8 @@ class StudioManager:
                 task.step_states[0] = StepState(state="done", sub="已跳过")
             self._log(tid, f"① 跳过: {skip_reason}")
             self._emit_task(tid)
-            return
 
-        t0 = time.perf_counter()
-        out_path = resolve_output_path(info.path, root_dir, config)
-        tmp_path = out_path.with_name(f".{out_path.stem}.vcomp_tmp.{config.container.value}")
-
-        try:
+        def _on_triage_start(_info: VideoInfo) -> None:
             with self._lock:
                 task.status = "running"
                 task.progress_pct = 4.0
@@ -394,160 +433,144 @@ class StudioManager:
                 task.logs = []
                 task.step_states = _default_steps()
                 task.step_states[0] = StepState(state="done", sub="通过")
-                task.status_text = "正在执行第 2 步：轻量体检 (YDIF / 黑边 / Wavelet-MAD 噪点 σ)..."
+                task.status_text = "正在执行第 2 步：多锚点轻量体检 (YDIF / 空间梯度 / 噪点 σ)..."
                 task.step_states[1] = StepState(state="active", sub="体检中")
             self._log(tid, f"开始处理 {info.path.name} ({info.size_mb:.2f} MB)")
             self._emit_task(tid)
 
-            eff_cfg = config
-            plan = None
-
-            if config.mode == CompressionMode.AUTO:
-                # Step 2: Triage
-                triage = self._triages.get(tid) or run_triage(info)
-                with self._lock:
-                    self._triages[tid] = triage
-                    task.triage = triage
-                    task.step_states[1] = StepState(
-                        state="done",
-                        sub=f"{triage.elapsed_seconds:.1f}s · σ={triage.noise_sigma:.1f}",
-                    )
-                    task.progress_pct = 12.0
-                    task.status_text = "正在执行第 3-4 步：四层参数规划与范式路由..."
-                    task.step_states[2] = StepState(state="active", sub="规划中")
-                self._log(
-                    tid,
-                    f"② 体检完成 ({triage.elapsed_seconds:.2f}s): YDIF中位={triage.ydif_median}, σ={triage.noise_sigma}, 画像={triage.detected_content}",
+        def _on_triage_done(triage: TriageReport) -> None:
+            with self._lock:
+                self._triages[tid] = triage
+                task.triage = triage
+                task.step_states[1] = StepState(
+                    state="done",
+                    sub=f"{triage.elapsed_seconds:.1f}s · σ={triage.noise_sigma:.1f}",
                 )
-                self._emit_task(tid)
+                task.progress_pct = 12.0
+                task.status_text = "正在执行第 3-4 步：四层参数规划与范式路由..."
+                task.step_states[2] = StepState(state="active", sub="规划中")
+            self._log(
+                tid,
+                f"② 体检完成 ({triage.elapsed_seconds:.2f}s): YDIF中位={triage.ydif_median}, "
+                f"空间梯度={triage.spatial_energy}, σ={triage.noise_sigma}, 画像={triage.detected_content}",
+            )
+            self._emit_task(tid)
 
-                # Steps 3 & 4: Plan & Route
-                plan = build_adaptive_plan(
-                    info, triage, config, user_overrides=overrides, system_ram_gb=self._ram_gb
+        def _on_plan_done(plan: AdaptivePlan) -> None:
+            eff_cfg = plan.effective_config
+            with self._lock:
+                task.paradigm = plan.paradigm
+                task.paradigm_reason = plan.paradigm_reason
+                task.traces = plan.traces
+                task.effective_crf = eff_cfg.crf
+                task.effective_audio_kbps = eff_cfg.audio_bitrate_kbps
+                task.step_states[2] = StepState(state="done", sub=f"fgs={eff_cfg.film_grain}")
+                task.step_states[3] = StepState(
+                    state="done",
+                    sub="范式 B" if plan.paradigm == "B_sample_search" else "范式 A",
                 )
-                eff_cfg = plan.effective_config
-                with self._lock:
-                    task.paradigm = plan.paradigm
-                    task.paradigm_reason = plan.paradigm_reason
-                    task.traces = plan.traces
-                    task.effective_crf = eff_cfg.crf
-                    task.effective_audio_kbps = eff_cfg.audio_bitrate_kbps
-                    task.step_states[2] = StepState(state="done", sub=f"fgs={eff_cfg.film_grain}")
-                    task.step_states[3] = StepState(
-                        state="done",
-                        sub="范式 B" if plan.paradigm == "B_sample_search" else "范式 A",
-                    )
-                    task.progress_pct = 18.0
-                self._log(tid, f"④ 路由结果: {plan.paradigm_reason}")
-                self._emit_task(tid)
+                if plan.paradigm != "B_sample_search":
+                    task.step_states[4] = StepState(state="skipped", sub=f"直用 CRF {eff_cfg.crf}")
+                task.progress_pct = 18.0
+            self._log(tid, f"④ 路由结果: {plan.paradigm_reason}")
+            self._emit_task(tid)
 
-                # Step 5: Paradigm B sample search
-                if plan.paradigm == "B_sample_search":
-                    with self._lock:
-                        task.step_states[4] = StepState(state="active", sub="搜 CRF 中")
-                        task.status_text = f"正在执行第 5 步：3 段抽样闭环二分搜 CRF ({eff_cfg.search_metric.upper()})..."
-                    self._emit_task(tid)
+        def _on_search_start(plan: AdaptivePlan, eff_cfg: VcompConfig) -> None:
+            budget = plan.search_budget
+            desc = (
+                f"{budget.sample_count}×{budget.sample_seconds:.0f}s"
+                if budget is not None
+                else "抽样"
+            )
+            with self._lock:
+                task.step_states[4] = StepState(state="active", sub="搜 CRF 中")
+                task.status_text = f"正在执行第 5 步：{desc} 闭环寻优 CRF ({eff_cfg.search_metric.upper()})..."
+            self._emit_task(tid)
 
-                    def _on_probe(pt: ProbePoint) -> None:
-                        with self._lock:
-                            task.probes.append(pt)
-                            task.progress_pct = min(40.0, 18.0 + len(task.probes) * 5.5)
-                            task.status_text = (
-                                f"第 5 步探针 CRF {pt.crf} → {pt.metric.upper()}={pt.score:.2f} | "
-                                f"外推 {pt.est_full_mb:.1f} MB ({pt.est_percent:.1f}%)"
-                            )
-                        self._log(
-                            tid,
-                            f"⑤ 探针 CRF {pt.crf}: {pt.metric.upper()}={pt.score:.2f}, 外推 {pt.est_full_mb:.1f} MB ({pt.elapsed_seconds:.1f}s)",
-                        )
-                        self._emit_task(tid)
+        def _on_probe(pt: ProbePoint) -> None:
+            min_part = f" (最差段={pt.min_score:.2f})" if pt.min_score is not None else ""
+            with self._lock:
+                task.probes.append(pt)
+                task.progress_pct = min(40.0, 18.0 + len(task.probes) * 5.5)
+                task.status_text = (
+                    f"第 5 步探针 CRF {pt.crf} → {pt.metric.upper()}={pt.score:.2f}{min_part} | "
+                    f"外推 {pt.est_full_mb:.1f} MB ({pt.est_percent:.1f}%)"
+                )
+            self._log(
+                tid,
+                f"⑤ 探针 CRF {pt.crf}: {pt.metric.upper()}={pt.score:.2f}{min_part}, "
+                f"外推 {pt.est_full_mb:.1f} MB ({pt.elapsed_seconds:.1f}s)",
+            )
+            self._emit_task(tid)
 
-                    search_res = search_optimal_crf(
-                        info,
-                        plan,
-                        on_probe=_on_probe,
-                        cancel_event=self._cancel_event,
-                        on_process=self._register_proc,
-                    )
-                    if search_res.aborted_by_size_cap:
-                        with self._lock:
-                            task.status = "skipped"
-                            task.progress_pct = 100.0
-                            task.step_states[4] = StepState(state="error", sub="超体积上限")
-                            task.status_text = f"抽样预测体积 {search_res.est_full_mb:.1f} MB ({search_res.est_percent:.1f}%) 超出上限，已中止"
-                            task.elapsed_seconds = round(time.perf_counter() - t0, 1)
-                        self._emit_task(tid)
-                        return
+        def _on_search_done(sr: SearchResult) -> None:
+            with self._lock:
+                task.effective_crf = sr.best_crf
+                task.step_states[4] = StepState(state="done", sub=f"CRF {sr.best_crf}")
+                task.progress_pct = 42.0
+            self._log(tid, f"⑤ 锁定最佳 CRF={sr.best_crf} (外推 {sr.est_full_mb:.1f} MB)")
+            self._emit_task(tid)
 
-                    eff_cfg = eff_cfg.model_copy(update={"crf": search_res.best_crf})
-                    with self._lock:
-                        task.effective_crf = search_res.best_crf
-                        task.step_states[4] = StepState(state="done", sub=f"CRF {search_res.best_crf}")
-                        task.progress_pct = 42.0
-                    self._log(tid, f"⑤ 锁定最佳 CRF={search_res.best_crf} (外推 {search_res.est_full_mb:.1f} MB)")
-                    self._emit_task(tid)
-                else:
-                    with self._lock:
-                        task.step_states[4] = StepState(state="skipped", sub=f"直用 CRF {eff_cfg.crf}")
-            else:
-                with self._lock:
+        def _on_encode_start(cmd: list[str], eff_cfg: VcompConfig, plan: AdaptivePlan | None) -> None:
+            nonlocal base_pct, span_pct, enc_start_mono, smoothed_eta
+            base_pct = 42.0 if (plan and plan.paradigm == "B_sample_search") else 20.0
+            span_pct = 92.0 - base_pct
+            enc_start_mono = time.monotonic()
+            smoothed_eta = None
+            with self._lock:
+                if config.mode != CompressionMode.AUTO:
+                    task.status = "running"
+                    task.probes = []
+                    task.logs = []
+                    task.step_states = _default_steps()
+                    task.step_states[0] = StepState(state="done", sub="通过")
                     task.step_states[1] = StepState(state="skipped", sub="手动模式")
                     task.step_states[2] = StepState(state="done", sub="手动参数")
                     task.step_states[3] = StepState(state="done", sub=config.mode.value)
-                    task.step_states[4] = StepState(state="skipped", sub=f"CRF {config.crf}")
-                    task.effective_crf = config.crf
-                    task.effective_audio_kbps = config.audio_bitrate_kbps
-
-            if self._cancel_event.is_set():
-                raise InterruptedError("任务已手动停止")
-
-            # Step 6: Encode
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            cmd = build_ffmpeg_command(info.path, tmp_path, info, eff_cfg)
-            with self._lock:
+                    task.step_states[4] = StepState(state="skipped", sub=f"CRF {eff_cfg.crf}")
+                    task.effective_crf = eff_cfg.crf
+                    task.effective_audio_kbps = eff_cfg.audio_bitrate_kbps
                 task.command_preview = _format_cmd_shell(cmd)
-                task.step_states[5] = StepState(state="active", sub="0%")
-                task.status_text = f"正在执行第 6 步：SVT-AV1 10-bit 正式压制 (CRF {eff_cfg.crf})..."
+                task.encode_pct = 0.0
+                task.encode_eta_seconds = None
+                task.encode_eta_updated_at = None
+                task.step_states[5] = StepState(state="active", sub="0% · 估算中")
+                task.status_text = f"正在正式压制 (CRF {eff_cfg.crf}) · 正在估算剩余时间..."
             self._log(tid, f"⑥ 开始压制: CRF={eff_cfg.crf}, preset={eff_cfg.preset}")
             self._emit_task(tid)
 
-            base_pct = 42.0 if (plan and plan.paradigm == "B_sample_search") else 20.0
-            span_pct = 92.0 - base_pct
-            last_emit = 0.0
+        def _on_encode_progress(pct: float) -> None:
+            nonlocal last_emit, smoothed_eta
+            now = time.monotonic()
+            if now - last_emit < 0.4 and pct < 100.0:
+                return
+            last_emit = now
+            enc_elapsed = max(0.0, now - enc_start_mono) if enc_start_mono > 0 else 0.0
+            if pct >= 100.0:
+                smoothed_eta = 0.0
+            elif pct >= 0.8 and enc_elapsed >= 1.5:
+                raw_eta = max(0.0, enc_elapsed * (100.0 - pct) / pct)
+                smoothed_eta = raw_eta if smoothed_eta is None else (0.35 * raw_eta + 0.65 * smoothed_eta)
 
-            def _on_enc_progress(pct: float) -> None:
-                nonlocal last_emit
-                now = time.monotonic()
-                if now - last_emit < 0.4 and pct < 100.0:
-                    return
-                last_emit = now
-                with self._lock:
-                    task.progress_pct = round(base_pct + (pct / 100.0) * span_pct, 1)
-                    task.step_states[5] = StepState(state="active", sub=f"{pct:.0f}%")
-                    task.status_text = f"正在执行第 6 步：正式压制中 ({pct:.1f}%)"
-                self._emit_task(tid)
-
-            if eff_cfg.mode == CompressionMode.ULTIMATE:
-                encode_ultimate(
-                    info.path,
-                    tmp_path,
-                    info,
-                    eff_cfg,
-                    cancel_event=self._cancel_event,
-                    on_process=self._register_proc,
-                )
-            else:
-                encode_practical(
-                    info.path,
-                    tmp_path,
-                    info,
-                    eff_cfg,
-                    on_progress=_on_enc_progress,
-                    cancel_event=self._cancel_event,
-                    on_process=self._register_proc,
-                )
-
+            eta_short = _fmt_eta_short(smoothed_eta) if smoothed_eta is not None else "估算中"
             with self._lock:
+                task.encode_pct = round(pct, 1)
+                task.encode_eta_seconds = round(smoothed_eta, 1) if smoothed_eta is not None else None
+                task.encode_eta_updated_at = time.time() if smoothed_eta is not None else None
+                task.progress_pct = round(base_pct + (pct / 100.0) * span_pct, 1)
+                task.step_states[5] = StepState(state="active", sub=f"{pct:.0f}% · 剩 {eta_short}")
+                task.status_text = (
+                    f"正在正式压制 ({pct:.1f}%) · 预计剩余 {eta_short}"
+                    if smoothed_eta is not None
+                    else f"正在正式压制 ({pct:.1f}%) · 估算剩余时间中..."
+                )
+            self._emit_task(tid)
+
+        def _on_verify_start(eff_cfg: VcompConfig) -> None:
+            with self._lock:
+                task.encode_pct = 100.0
+                task.encode_eta_seconds = 0.0
+                task.encode_eta_updated_at = time.time()
                 task.step_states[5] = StepState(state="done", sub="完成")
                 task.step_states[6] = StepState(state="active", sub="验收中")
                 task.progress_pct = 94.0
@@ -558,139 +581,71 @@ class StudioManager:
                 )
             self._emit_task(tid)
 
-            # Step 7: Verify & Atomic Commit
-            vr = verify_output(info, tmp_path, run_vmaf=eff_cfg.verify_vmaf)
-            elapsed = round(time.perf_counter() - t0, 1)
+        outcome = execute_video_pipeline(
+            info.path,
+            out_path,
+            config,
+            info=info,
+            cached_triage=cached_triage,
+            user_overrides=overrides,
+            system_ram_gb=self._ram_gb,
+            cancel_event=self._cancel_event,
+            callbacks=PipelineCallbacks(
+                on_skip=_on_skip,
+                on_triage_start=_on_triage_start,
+                on_triage_done=_on_triage_done,
+                on_plan_done=_on_plan_done,
+                on_search_start=_on_search_start,
+                on_probe=_on_probe,
+                on_search_done=_on_search_done,
+                on_encode_start=_on_encode_start,
+                on_encode_progress=_on_encode_progress,
+                on_verify_start=_on_verify_start,
+                on_process=self._register_proc,
+            ),
+        )
 
-            if not vr.valid or vr.output_info is None:
-                if tmp_path.exists():
-                    tmp_path.unlink()
-                with self._lock:
-                    task.status = "skipped"
-                    task.progress_pct = 100.0
-                    task.step_states[6] = StepState(state="error", sub="未通过")
-                    task.status_text = f"验收未通过，已回滚保留原片: {vr.reason}"
-                    task.elapsed_seconds = elapsed
-                self._log(tid, f"⑦ 验收未通过: {vr.reason}")
-                self._emit_task(tid)
-                return
-
-            st = info.path.stat()
-            os.utime(tmp_path, (st.st_atime, st.st_mtime))
-            if eff_cfg.replace_original:
-                shutil.move(str(tmp_path), str(out_path))
-                if out_path.resolve() != info.path.resolve() and info.path.exists():
-                    info.path.unlink()
-            else:
-                shutil.move(str(tmp_path), str(out_path))
-
-            comp_mb = round(vr.output_info.size_mb, 2)
-            red_pct = round((1.0 - vr.output_info.size_bytes / info.size_bytes) * 100.0, 1)
+        if outcome.status == "compressed":
+            comp_mb = round(outcome.compressed_size_bytes / (1024 * 1024), 2)
+            red_pct = round(outcome.reduction_pct, 1)
             with self._lock:
                 task.status = "completed"
                 task.progress_pct = 100.0
-                task.output_path = str(out_path)
+                task.output_path = str(outcome.output_path) if outcome.output_path else None
                 task.compressed_mb = comp_mb
                 task.reduction_pct = red_pct
-                task.vmaf_score = vr.vmaf_score
-                task.elapsed_seconds = elapsed
+                task.vmaf_score = outcome.vmaf_score
+                task.elapsed_seconds = outcome.elapsed_seconds
                 task.step_states[6] = StepState(state="done", sub=f"-{red_pct:.1f}%")
-                vmaf_part = f"，VMAF {vr.vmaf_score:.2f}" if vr.vmaf_score is not None else ""
+                vmaf_part = f"，VMAF {outcome.vmaf_score:.2f}" if outcome.vmaf_score is not None else ""
                 task.status_text = f"已完成验收落盘：{info.size_mb:.1f} MB → {comp_mb:.1f} MB (-{red_pct:.1f}%){vmaf_part}"
-            self._log(tid, f"⑦ 完成！输出 {out_path} ({comp_mb:.2f} MB, -{red_pct:.1f}%)")
+            self._log(tid, f"⑦ 完成！输出 {outcome.output_path} ({comp_mb:.2f} MB, -{red_pct:.1f}%)")
             self._emit_task(tid)
-
-        except InterruptedError as exc:
-            if tmp_path.exists():
-                tmp_path.unlink()
+        elif outcome.status == "skipped":
+            with self._lock:
+                task.status = "skipped"
+                task.progress_pct = 100.0
+                task.elapsed_seconds = outcome.elapsed_seconds
+                if outcome.search_result and outcome.search_result.aborted_by_size_cap:
+                    task.step_states[4] = StepState(state="error", sub="超体积上限")
+                elif task.step_states[6].state == "active":
+                    task.step_states[6] = StepState(state="error", sub="未通过")
+                task.status_text = outcome.reason
+            self._log(tid, f"已跳过: {outcome.reason}")
+            self._emit_task(tid)
+        elif outcome.status == "cancelled":
             with self._lock:
                 task.status = "cancelled"
-                task.status_text = str(exc)
-                task.elapsed_seconds = round(time.perf_counter() - t0, 1)
+                task.status_text = outcome.reason
+                task.elapsed_seconds = outcome.elapsed_seconds
             self._emit_task(tid)
-        except Exception as exc:
-            if tmp_path.exists():
-                tmp_path.unlink()
+        elif outcome.status == "failed":
             with self._lock:
                 task.status = "failed"
-                task.status_text = f"失败: {exc}"
-                task.elapsed_seconds = round(time.perf_counter() - t0, 1)
-            self._log(tid, f"错误: {exc}")
+                task.status_text = f"失败: {outcome.reason}"
+                task.elapsed_seconds = outcome.elapsed_seconds
+            self._log(tid, f"错误: {outcome.reason}")
             self._emit_task(tid)
 
     def doctor(self) -> dict[str, Any]:
-        def _has_ff(flag: str, kw: str) -> bool:
-            if shutil.which("ffmpeg") is None:
-                return False
-            res = subprocess.run(["ffmpeg", "-hide_banner", flag], capture_output=True, text=True, check=False)
-            return res.returncode == 0 and kw in res.stdout
-
-        rows = [
-            {
-                "name": "ffmpeg / ffprobe",
-                "ok": shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None,
-                "required": True,
-                "detail": shutil.which("ffmpeg") or "未安装",
-                "purpose": "核心转码、元数据快检与多点内容体检",
-            },
-            {
-                "name": "libsvtav1",
-                "ok": _has_ff("-encoders", "libsvtav1"),
-                "required": True,
-                "detail": "FFmpeg 内置 SVT-AV1",
-                "purpose": "auto / practical 主力编码器（原生支持 scm=2 / aq-mode=2 / variance-boost）",
-            },
-            {
-                "name": "libopus",
-                "ok": _has_ff("-encoders", "libopus"),
-                "required": True,
-                "detail": "FFmpeg 内置",
-                "purpose": "听觉透明音频压缩与录屏 32k 单声道 VOIP",
-            },
-            {
-                "name": "xpsnr",
-                "ok": _has_ff("-filters", "xpsnr"),
-                "required": True,
-                "detail": "FFmpeg 原生滤镜",
-                "purpose": "范式 B 快速闭环搜 CRF（内置 yuv420p 位深对齐修复）",
-            },
-            {
-                "name": "signalstats / scdet / cropdetect",
-                "ok": _has_ff("-filters", "signalstats"),
-                "required": True,
-                "detail": "FFmpeg 原生滤镜",
-                "purpose": "第 2 步 2–3 秒轻量动态度、切镜与黑边体检",
-            },
-            {
-                "name": "libvmaf",
-                "ok": _has_ff("-filters", "libvmaf"),
-                "required": True,
-                "detail": "FFmpeg 内置",
-                "purpose": "全片或抽样感知画质验收",
-            },
-            {
-                "name": "av1an",
-                "ok": shutil.which("av1an") is not None,
-                "required": False,
-                "detail": shutil.which("av1an") or "未安装（仅 ultimate 模式需要）",
-                "purpose": "可选 · 极致分镜模式切片与目标质量调度（不影响 auto / practical）",
-            },
-            {
-                "name": "SvtAv1EncApp",
-                "ok": shutil.which("SvtAv1EncApp") is not None,
-                "required": False,
-                "detail": shutil.which("SvtAv1EncApp") or "未安装（仅 ultimate 模式需要）",
-                "purpose": "可选 · 供 av1an 调用的独立编码程序（auto / practical 使用 FFmpeg 内置 libsvtav1）",
-            },
-        ]
-        core_ok = all(r["ok"] for r in rows if r["required"])
-        ultimate_ok = all(r["ok"] for r in rows if not r["required"])
-        return {
-            "platform": os.name,
-            "ram_gb": self._ram_gb,
-            "cpu_cores": os.cpu_count() or 0,
-            "core_ok": core_ok,
-            "ultimate_ok": ultimate_ok,
-            "all_ok": core_ok and ultimate_ok,
-            "items": rows,
-        }
+        return run_doctor(ram_gb=self._ram_gb)

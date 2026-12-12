@@ -12,8 +12,8 @@ import time
 from pathlib import Path
 
 from vcomp.config import ContainerFormat, VcompConfig
-from vcomp.encoders.ffmpeg_av1 import ProcessCallback, popen_group_kwargs, terminate_process_tree
-from vcomp.planner import detect_system_ram_gb
+from vcomp.deps import detect_system_ram_gb, popen_group_kwargs, terminate_process_tree
+from vcomp.encoders.ffmpeg_av1 import ProcessCallback
 from vcomp.probe import VideoInfo
 from vcomp.profiles import build_audio_args, format_av1an_svtav1_params
 
