@@ -245,3 +245,13 @@ def test_adaptive_planner_screen_recording_enables_vfr_and_voip() -> None:
     assert plan.effective_config.audio_mono_voip is True
     assert plan.effective_config.scm == 1
     assert "-application" in build_audio_args(info, plan.effective_config)
+
+
+def test_local_bin_path_injection_and_missing_check() -> None:
+    import os
+    from vcomp.deps import ensure_local_bin_on_path, missing_dependencies
+
+    bin_dir = ensure_local_bin_on_path()
+    assert str(bin_dir) in os.environ["PATH"].split(os.pathsep)
+    # On this Mac host, core ffmpeg/ffprobe are present
+    assert missing_dependencies(include_ultimate=False) == []

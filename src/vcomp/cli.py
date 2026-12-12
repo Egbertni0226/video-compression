@@ -24,6 +24,7 @@ from vcomp.config import (
     load_config,
     save_config,
 )
+from vcomp.deps import ensure_local_bin_on_path, install_missing_dependencies
 from vcomp.runner import compress_batch
 
 app = typer.Typer(
@@ -349,6 +350,33 @@ def doctor() -> None:
 
 
 @app.command()
+def setup(
+    all_tools: Annotated[
+        bool,
+        typer.Option("--all", help="同时安装 ultimate 分镜模式所需的 av1an 与 SvtAv1EncApp"),
+    ] = False,
+) -> None:
+    """一键自动下载并配置缺失的底层音视频组件（支持 Windows 与 macOS，免改系统 PATH）。"""
+    ensure_local_bin_on_path()
+    try:
+        res = install_missing_dependencies(
+            include_ultimate=all_tools,
+            on_progress=lambda msg: console.print(f"[cyan]•[/cyan] {msg}"),
+        )
+    except Exception as exc:
+        console.print(f"[bold red]安装失败:[/bold red] {exc}")
+        raise typer.Exit(code=1)
+
+    if res["ok"]:
+        console.print(f"[bold green]依赖已全部就绪！[/bold green] (本地工具目录: {res['bin_dir']})")
+    else:
+        console.print(
+            f"[yellow]仍有未自动装齐的可选组件: {', '.join(res['still_missing'])}[/yellow]"
+        )
+    doctor()
+
+
+@app.command()
 def ui(
     host: Annotated[str, typer.Option("--host", help="监听地址")] = "127.0.0.1",
     port: Annotated[int, typer.Option("--port", "-p", help="监听端口")] = 8765,
@@ -369,4 +397,5 @@ def ui(
 
 
 def main() -> None:
+    ensure_local_bin_on_path()
     app()

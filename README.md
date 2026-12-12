@@ -8,25 +8,18 @@
 | **`practical`（手动日常）** | 手动指定 CRF 压制 | FFmpeg `libsvtav1` 10-bit + `libopus` | 需要固定 CRF 批量统一压制时 |
 | **`ultimate`（极致天花板）** | 单文件极限省空间 | Av1an 分镜目标质量 (`--target-quality 95`) + `SvtAv1EncApp` 10-bit + `libopus` | 多镜头长片收藏，按镜头逐段锁死 VMAF |
 
-## 环境要求（支持 macOS & Windows）
+## 环境要求（macOS & Windows 一键自动配齐）
 
-本机需具备 `ffmpeg`（含 `libsvtav1`、`libopus`、`xpsnr`、`libvmaf`），若使用 `ultimate` 分镜模式还需 `av1an` 与 `svt-av1`：
-
-```bash
-# macOS (Homebrew)
-brew install ffmpeg svt-av1 av1an
-
-# Windows (winget)
-winget install Gyan.FFmpeg
-# （可选：如需 ultimate 分镜模式，可另装 av1an、SvtAv1EncApp 与 MKVToolNix）
-```
-
-安装 Python 依赖并一键自检：
+首次在新电脑拉下项目后，只需两条命令即可自动装齐 Python 依赖与底层 FFmpeg（免手动找安装包、免改系统 PATH）：
 
 ```bash
 uv sync
-uv run vcomp doctor
+uv run vcomp setup          # 自动下载完整版 FFmpeg 到项目本地 .vcomp_bin/（macOS 调 Homebrew，Windows 自动下载便携完整版）
+# 如需 ultimate 分镜模式：uv run vcomp setup --all
+uv run vcomp doctor         # 验证全部组件就绪
 ```
+
+> 也可以直接启动 `uv run vcomp ui`，在网页顶部切换到「本机环境自检」，点击 **「一键安装核心组件 (FFmpeg)」** 完成自动安装。
 
 ## 快速上手
 

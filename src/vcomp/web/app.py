@@ -14,6 +14,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from vcomp.config import VcompConfig, load_config
+from vcomp.deps import ensure_local_bin_on_path, install_missing_dependencies
 from vcomp.web.manager import StudioManager
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -92,7 +93,12 @@ class StartRequest(BaseModel):
     video_ids: list[str] | None = None
 
 
+class SetupRequest(BaseModel):
+    include_ultimate: bool = False
+
+
 def create_app(manager: StudioManager | None = None) -> FastAPI:
+    ensure_local_bin_on_path()
     studio = manager or StudioManager()
 
     @asynccontextmanager
@@ -168,6 +174,15 @@ def create_app(manager: StudioManager | None = None) -> FastAPI:
     @app.get("/api/doctor")
     async def get_doctor() -> dict[str, Any]:
         return await asyncio.to_thread(studio.doctor)
+
+    @app.post("/api/setup")
+    async def run_setup(req: SetupRequest) -> dict[str, Any]:
+        try:
+            res = await asyncio.to_thread(install_missing_dependencies, req.include_ultimate)
+            res["doctor"] = await asyncio.to_thread(studio.doctor)
+            return res
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket) -> None:

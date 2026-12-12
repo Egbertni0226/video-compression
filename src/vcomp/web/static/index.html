@@ -790,9 +790,16 @@
       <div class="panel">
         <section class="panel-section">
           <div class="section-head">
-            <h1>本机编码与体检环境自检</h1>
-            <span class="muted" id="doctorSummary">正在检测本机组件...</span>
+            <div>
+              <h1>本机编码与体检环境自检</h1>
+              <span class="muted" id="doctorSummary">正在检测本机组件...</span>
+            </div>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <button class="btn-secondary" id="setupCoreBtn" onclick="runAutoSetup(false)">一键安装核心组件 (FFmpeg)</button>
+              <button class="btn-secondary" id="setupAllBtn" onclick="runAutoSetup(true)">安装全部 (含 Av1an)</button>
+            </div>
           </div>
+          <div id="setupLogBox" class="cmd-block" style="display: none; margin-bottom: 14px;"></div>
           <div class="table-scroll no-max">
             <table>
               <thead>
@@ -1254,6 +1261,34 @@
         )).join("");
       } catch (e) {
         showError("加载环境自检失败: " + e.message);
+      }
+    }
+
+    async function runAutoSetup(includeUltimate) {
+      showError("");
+      const coreBtn = document.getElementById("setupCoreBtn");
+      const allBtn = document.getElementById("setupAllBtn");
+      const logBox = document.getElementById("setupLogBox");
+      coreBtn.disabled = true;
+      allBtn.disabled = true;
+      logBox.style.display = "block";
+      logBox.textContent = "正在自动检测并下载缺失组件到项目本地 .vcomp_bin/（Windows 首次下载完整版 FFmpeg 约 120–200 MB，请稍候）...";
+      try {
+        const res = await fetch("/api/setup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ include_ultimate: includeUltimate }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "自动安装失败");
+        logBox.textContent = (data.logs && data.logs.length ? data.logs.join("\n") : "安装完成。") + "\n本地工具目录: " + data.bin_dir;
+        await loadDoctor();
+      } catch (e) {
+        showError("自动安装失败: " + e.message);
+        logBox.textContent = "安装失败: " + e.message;
+      } finally {
+        coreBtn.disabled = false;
+        allBtn.disabled = false;
       }
     }
 

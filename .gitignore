@@ -7,4 +7,5 @@ build/
 *.egg-info/
 benchmark_out/
 .vcomp_tmp/
+.vcomp_bin/
 vcomp.toml
