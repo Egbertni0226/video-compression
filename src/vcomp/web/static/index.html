@@ -230,6 +230,24 @@
       width: 100%;
     }
 
+    .source-opts {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin: -4px 0 10px;
+      font-size: var(--text-sm);
+      color: var(--text-muted);
+      flex-wrap: wrap;
+    }
+    .source-opts label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--text);
+      font-weight: 500;
+      cursor: pointer;
+    }
     .table-scroll { overflow-x: auto; max-height: 300px; overflow-y: auto; }
     .table-scroll.no-max { max-height: none; }
     table {
@@ -628,6 +646,13 @@
               <button class="btn-secondary" id="pickFolderBtn" onclick="pickPath('folder')">选择文件夹</button>
               <button class="btn-secondary" id="pickFileBtn" onclick="pickPath('file')">选单个文件</button>
               <button class="btn-secondary" id="scanBtn" onclick="scanPath()">扫描</button>
+            </div>
+            <div class="source-opts">
+              <label for="swRecursive">
+                <input type="checkbox" id="swRecursive" checked onchange="if(document.getElementById('pathInput').value.replace(/[\r\n]+$/g, '')) scanPath()" />
+                递归扫描所有子文件夹（自动跳过 compressed/ 与隐藏目录）
+              </label>
+              <span>输出自动保留原相对目录结构</span>
             </div>
 
             <div class="table-scroll">
@@ -1049,7 +1074,7 @@
       btn.disabled = true;
       btn.textContent = "等待选择...";
       try {
-        const currentPath = document.getElementById("pathInput").value.trim();
+        const currentPath = document.getElementById("pathInput").value.replace(/[\r\n]+$/g, "");
         const res = await fetch("/api/pick", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1071,19 +1096,20 @@
 
     async function scanPath() {
       showError("");
-      const pathVal = document.getElementById("pathInput").value.trim();
-      if (!pathVal) {
+      const pathVal = document.getElementById("pathInput").value.replace(/[\r\n]+$/g, "");
+      if (!pathVal || !pathVal.trim()) {
         showError("请输入有效的视频文件或目录路径");
         return;
       }
       const btn = document.getElementById("scanBtn");
       btn.disabled = true;
       btn.textContent = "扫描中...";
+      const recursive = document.getElementById("swRecursive").checked;
       try {
         const res = await fetch("/api/scan", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ path: pathVal, recursive: true }),
+          body: JSON.stringify({ path: pathVal, recursive }),
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || "扫描失败");
@@ -1106,6 +1132,10 @@
         document.getElementById("pathInput").value = snap.scan_path;
       } else if (snap.default_scan_path && !document.getElementById("pathInput").value) {
         document.getElementById("pathInput").value = snap.default_scan_path;
+      }
+      if (typeof snap.scan_recursive === "boolean") {
+        const swRec = document.getElementById("swRecursive");
+        if (swRec) swRec.checked = snap.scan_recursive;
       }
       if (snap.ram_gb) {
         const hb = snap.hardware_budget;
@@ -1202,18 +1232,21 @@
 
       const totalMb = state.tasks.reduce((acc, t) => acc + t.size_mb, 0);
       const runnable = state.tasks.filter(t => t.status !== "skipped").length;
+      const subDirs = new Set(state.tasks.map(t => t.rel_dir).filter(Boolean));
+      const dirPart = subDirs.size > 0 ? (subDirs.size + " 个子目录 · ") : "";
       document.getElementById("queueSummary").textContent =
-        "共 " + state.tasks.length + " 个文件 (" + totalMb.toFixed(1) + " MB) · 待处理 " + runnable + " 个";
+        "共 " + state.tasks.length + " 个文件 (" + dirPart + totalMb.toFixed(1) + " MB) · 待处理 " + runnable + " 个";
 
       tbody.innerHTML = state.tasks.map(t => {
         const sel = t.id === selectedId ? " selected" : "";
         const chk = checkedIds.has(t.id) ? " checked" : "";
         const compStr = t.compressed_mb != null ? (t.compressed_mb.toFixed(1) + " MB") : "-";
         const vmafStr = t.vmaf_score != null ? t.vmaf_score.toFixed(2) : "-";
+        const dirPrefix = t.rel_dir ? (escapeHtml(t.rel_dir) + "/ · ") : "";
         return (
           '<tr class="' + sel + '" onclick="selectTask(\'' + t.id + '\', true)">' +
           '<td><input type="checkbox"' + chk + ' onclick="toggleRowCheck(\'' + t.id + '\', event)" aria-label="选择 ' + t.name + '" /></td>' +
-          '<td><div class="file-name">' + escapeHtml(t.name) + '</div><div class="file-meta">' + formatDuration(t.duration) + (t.is_hw_bloated ? " · 剪映硬编 Hw=1" : "") + "</div></td>" +
+          '<td><div class="file-name">' + escapeHtml(t.name) + '</div><div class="file-meta">' + dirPrefix + formatDuration(t.duration) + (t.is_hw_bloated ? " · 剪映硬编 Hw=1" : "") + "</div></td>" +
           '<td class="nowrap">' + t.width + "×" + t.height + " · " + t.video_codec.toUpperCase() + " " + Math.round(t.video_bitrate_kbps) + "k</td>" +
           '<td class="num">' + t.size_mb.toFixed(1) + " MB</td>" +
           '<td class="num">' + compStr + "</td>" +

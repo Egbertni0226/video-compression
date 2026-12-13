@@ -104,3 +104,30 @@ def test_web_start_compression_e2e(tmp_path: Path) -> None:
         assert final_task["status"] == "completed", final_task["status_text"]
         assert final_task["compressed_mb"] < final_task["size_mb"]
         assert Path(final_task["output_path"]).exists()
+
+
+def test_web_scan_trailing_space_folder_and_quoted_paths(tmp_path: Path) -> None:
+    from vcomp.web.manager import resolve_user_input_path
+
+    # Real folder whose name literally ends with a space (common on macOS)
+    spaced_dir = tmp_path / "demo folder "
+    spaced_dir.mkdir()
+    resolved_target = spaced_dir.resolve()
+
+    # 1. Exact path with trailing space
+    assert resolve_user_input_path(str(spaced_dir)) == resolved_target
+    # 2. Quoted paths copied from Terminal / Finder
+    assert resolve_user_input_path(f'"{spaced_dir}"') == resolved_target
+    assert resolve_user_input_path(f"'{spaced_dir}'") == resolved_target
+    # 3. Backslash-escaped path dragged into Terminal
+    escaped = str(spaced_dir).replace(" ", r"\ ")
+    assert resolve_user_input_path(escaped) == resolved_target
+    # 4. Clipboard-stripped trailing space fallback
+    assert resolve_user_input_path(str(spaced_dir).rstrip(" ")) == resolved_target
+
+    # 5. Live /api/scan on the trailing-space folder succeeds (200 OK)
+    app = create_app()
+    with TestClient(app) as client:
+        res = client.post("/api/scan", json={"path": str(spaced_dir), "recursive": True})
+        assert res.status_code == 200
+        assert Path(res.json()["scan_path"]).resolve() == resolved_target

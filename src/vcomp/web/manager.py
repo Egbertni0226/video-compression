@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -40,6 +41,8 @@ class VideoTaskState(BaseModel):
     id: str
     path: str
     name: str
+    rel_path: str = ""
+    rel_dir: str = ""
     size_bytes: int
     size_mb: float
     duration: float
@@ -99,6 +102,51 @@ def _format_cmd_shell(cmd: list[str]) -> str:
     return " ".join(cleaned)
 
 
+def resolve_user_input_path(raw: str) -> Path:
+    """Resolve user-supplied path safely, preserving real trailing spaces and handling quotes/escapes."""
+    cleaned = raw.rstrip("\r\n")
+    candidates: list[str] = []
+
+    def _add(val: str) -> None:
+        if val and val not in candidates:
+            candidates.append(val)
+
+    # 1. Exact path first (preserves genuine trailing spaces in macOS/Linux folder names)
+    _add(cleaned)
+    # 2. Strip surrounding quotes only (handles macOS Terminal / Windows "Copy as path")
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ("'", '"'):
+        _add(cleaned[1:-1])
+    # 3. Handle POSIX backslash-escaped paths (e.g. dragged from Finder into Terminal)
+    if os.name != "nt" and "\\" in cleaned:
+        _add(re.sub(r"\\(.)", r"\1", cleaned))
+    # 4. Strip accidental leading/trailing whitespace (and quotes after strip)
+    stripped = cleaned.strip()
+    _add(stripped)
+    if len(stripped) >= 2 and stripped[0] == stripped[-1] and stripped[0] in ("'", '"'):
+        _add(stripped[1:-1])
+    if os.name != "nt" and "\\" in stripped:
+        _add(re.sub(r"\\(.)", r"\1", stripped))
+
+    for cand in candidates:
+        p = Path(cand).expanduser()
+        if p.exists():
+            return p.resolve()
+
+    # 5. Fallback: if clipboard stripped a trailing space from a real folder name,
+    # match an unambiguous sibling in the same parent directory.
+    base = Path(stripped or cleaned).expanduser()
+    if base.parent.exists() and base.parent.is_dir():
+        matches = [
+            child
+            for child in base.parent.iterdir()
+            if child.name.rstrip() == base.name.rstrip()
+        ]
+        if len(matches) == 1:
+            return matches[0].resolve()
+
+    return Path(cleaned).expanduser().resolve()
+
+
 class StudioManager:
     """Manages scanned video queue, live previews, background encoding, and WS broadcasts."""
 
@@ -110,6 +158,7 @@ class StudioManager:
         self._triages: dict[str, TriageReport] = {}
         self._scan_root: Path | None = None
         self._scan_path_str: str = ""
+        self._scan_recursive: bool = True
 
         self._running = False
         self._cancel_event = threading.Event()
@@ -154,6 +203,7 @@ class StudioManager:
         with self._lock:
             return {
                 "scan_path": self._scan_path_str,
+                "scan_recursive": self._scan_recursive,
                 "is_running": self._running,
                 "ram_gb": self._ram_gb,
                 "hardware_budget": {
@@ -165,7 +215,7 @@ class StudioManager:
             }
 
     def scan(self, path_str: str, recursive: bool = True) -> dict[str, Any]:
-        target = Path(path_str).expanduser().resolve()
+        target = resolve_user_input_path(path_str)
         if not target.exists():
             raise FileNotFoundError(f"路径不存在: {target}")
 
@@ -183,10 +233,24 @@ class StudioManager:
             skip, skip_reason = should_skip(info, force=False)
             steps = _default_steps()
             steps[0] = StepState(state="done", sub="跳过" if skip else "通过")
+            rel_path = ""
+            rel_dir = ""
+            if target.is_dir():
+                try:
+                    rel = vpath.relative_to(target)
+                    rel_path = rel.as_posix()
+                    rel_dir = "" if rel.parent == Path(".") else rel.parent.as_posix()
+                except ValueError:
+                    rel_path = vpath.name
+            else:
+                rel_path = vpath.name
+
             state = VideoTaskState(
                 id=tid,
                 path=str(vpath),
                 name=vpath.name,
+                rel_path=rel_path,
+                rel_dir=rel_dir,
                 size_bytes=info.size_bytes,
                 size_mb=round(info.size_mb, 2),
                 duration=round(info.duration, 2),
@@ -247,6 +311,7 @@ class StudioManager:
             self._infos = new_infos
             self._scan_root = target if target.is_dir() else None
             self._scan_path_str = str(target)
+            self._scan_recursive = recursive
 
         snap = self.get_snapshot()
         self._broadcast("snapshot", snap)

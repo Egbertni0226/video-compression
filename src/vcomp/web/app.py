@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from vcomp.config import VcompConfig, load_config
 from vcomp.deps import ensure_local_bin_on_path, install_missing_dependencies
 from vcomp.history import get_compression_run_detail, get_history_db_path, list_compression_runs
-from vcomp.web.manager import StudioManager
+from vcomp.web.manager import StudioManager, resolve_user_input_path
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -35,7 +35,7 @@ def _pick_native_path(kind: Literal["folder", "file"], initial_path: str | None)
     """Open native OS file/folder picker (macOS Finder via osascript, fallback to tkinter)."""
     start_dir: Path | None = None
     if initial_path:
-        p = Path(initial_path).expanduser()
+        p = resolve_user_input_path(initial_path)
         if p.is_file():
             start_dir = p.parent
         elif p.is_dir():
@@ -61,7 +61,7 @@ def _pick_native_path(kind: Literal["folder", "file"], initial_path: str | None)
         if res.returncode != 0:
             # User cancelled (AppleScript error -128) or dialog dismissed
             return None
-        chosen = res.stdout.strip()
+        chosen = res.stdout.rstrip("\r\n")
         return chosen.rstrip("/") if len(chosen) > 1 else chosen
 
     # Fallback for Windows / Linux
