@@ -108,12 +108,56 @@ def popen_group_kwargs() -> dict[str, Any]:
     return {"start_new_session": True}
 
 
+def _win32_suspend_or_resume(pid: int, suspend: bool) -> None:
+    """Suspend or resume a Windows process by PID via NtSuspendProcess / NtResumeProcess."""
+    PROCESS_SUSPEND_RESUME = 0x0800
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    ntdll = ctypes.windll.ntdll  # type: ignore[attr-defined]
+    handle = kernel32.OpenProcess(PROCESS_SUSPEND_RESUME, False, int(pid))
+    if not handle:
+        return
+    try:
+        if suspend:
+            ntdll.NtSuspendProcess(handle)
+        else:
+            ntdll.NtResumeProcess(handle)
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def suspend_process_tree(proc: subprocess.Popen[Any]) -> None:
+    """Pause a running subprocess (and its process group on POSIX) without losing progress."""
+    if proc.poll() is not None:
+        return
+    try:
+        if sys.platform == "win32":
+            _win32_suspend_or_resume(proc.pid, suspend=True)
+        else:
+            os.killpg(proc.pid, signal.SIGSTOP)
+    except Exception:
+        pass
+
+
+def resume_process_tree(proc: subprocess.Popen[Any]) -> None:
+    """Resume a previously suspended subprocess (and its process group on POSIX)."""
+    if proc.poll() is not None:
+        return
+    try:
+        if sys.platform == "win32":
+            _win32_suspend_or_resume(proc.pid, suspend=False)
+        else:
+            os.killpg(proc.pid, signal.SIGCONT)
+    except Exception:
+        pass
+
+
 def terminate_process_tree(proc: subprocess.Popen[Any]) -> None:
     """Force-terminate a subprocess and all of its child workers on macOS, Linux, and Windows."""
     if proc.poll() is not None:
         return
     try:
         if sys.platform == "win32":
+            _win32_suspend_or_resume(proc.pid, suspend=False)
             subprocess.run(
                 ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
                 capture_output=True,
@@ -125,6 +169,7 @@ def terminate_process_tree(proc: subprocess.Popen[Any]) -> None:
                 pass
         else:
             try:
+                os.killpg(proc.pid, signal.SIGCONT)
                 os.killpg(proc.pid, signal.SIGTERM)
             except ProcessLookupError:
                 return

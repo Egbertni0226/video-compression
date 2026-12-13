@@ -31,6 +31,28 @@ class PickRequest(BaseModel):
     initial_path: str | None = None
 
 
+class RevealRequest(BaseModel):
+    path: str
+
+
+def _reveal_in_file_manager(raw_path: str) -> str:
+    """Reveal a file or directory in macOS Finder, Windows Explorer, or Linux file manager."""
+    target = resolve_user_input_path(raw_path)
+    if not target.exists():
+        raise FileNotFoundError(f"文件不存在: {raw_path}")
+
+    if sys.platform == "darwin":
+        subprocess.Popen(["open", "-R", str(target)])
+    elif sys.platform == "win32":
+        if target.is_file():
+            subprocess.Popen(["explorer", "/select,", str(target)])
+        else:
+            subprocess.Popen(["explorer", str(target)])
+    else:
+        subprocess.Popen(["xdg-open", str(target.parent if target.is_file() else target)])
+    return str(target)
+
+
 def _pick_native_path(kind: Literal["folder", "file"], initial_path: str | None) -> str | None:
     """Open native OS file/folder picker (macOS Finder via osascript, fallback to tkinter)."""
     start_dir: Path | None = None
@@ -144,6 +166,16 @@ def create_app(manager: StudioManager | None = None) -> FastAPI:
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"无法打开系统选择器: {exc}") from exc
 
+    @app.post("/api/reveal")
+    async def reveal_path(req: RevealRequest) -> dict[str, Any]:
+        try:
+            resolved = await asyncio.to_thread(_reveal_in_file_manager, req.path)
+            return {"ok": True, "path": resolved}
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"无法打开文件位置: {exc}") from exc
+
     @app.post("/api/preview")
     async def preview_video(req: PreviewRequest) -> dict[str, Any]:
         try:
@@ -167,6 +199,14 @@ def create_app(manager: StudioManager | None = None) -> FastAPI:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/pause")
+    async def pause_compression() -> dict[str, Any]:
+        return studio.pause()
+
+    @app.post("/api/resume")
+    async def resume_compression() -> dict[str, Any]:
+        return studio.resume()
 
     @app.post("/api/stop")
     async def stop_compression() -> dict[str, Any]:

@@ -1,0 +1,672 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>vcomp Studio · 执行过程观测区 3 套重构设计方案</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #f3f4f1;
+      --surface: #ffffff;
+      --surface-subtle: #eaece7;
+      --border: #dfe3dc;
+      --border-strong: #c5ccc1;
+      --text: #111513;
+      --text-muted: #4f5753;
+      --accent: #0f5c4d;
+      --accent-soft: #e6f2ef;
+      --ok: #146c43;
+      --ok-soft: #e7f5ee;
+      --warn: #a15208;
+      --warn-soft: #fef3e2;
+      --dark: #131a18;
+      --dark-border: #25322e;
+      --dark-muted: #97a8a1;
+      --radius: 10px;
+      --radius-sm: 6px;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      color: var(--text);
+      background: var(--bg);
+      font-variant-numeric: tabular-nums;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .page-bar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: rgba(255, 255, 255, 0.94);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+    .page-bar-inner {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 14px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .page-title {
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .page-sub { font-size: 13px; color: var(--text-muted); margin-top: 2px; }
+
+    .sim-toggle {
+      display: inline-flex;
+      padding: 3px;
+      border-radius: 8px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      gap: 2px;
+    }
+    .sim-toggle button {
+      border: 0;
+      background: transparent;
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-muted);
+      cursor: pointer;
+      transition: background-color 150ms var(--ease), color 150ms var(--ease);
+    }
+    .sim-toggle button.active {
+      background: var(--surface);
+      color: var(--text);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+    }
+
+    .wrap {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 24px 24px 64px;
+      display: flex;
+      flex-direction: column;
+      gap: 36px;
+    }
+
+    .concept-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+    .concept-head h2 {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .concept-head p {
+      margin: 0;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+
+    /* Shared Tables & Data Primitives */
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 9px 10px; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--text-muted); font-weight: 600; background: var(--bg); white-space: nowrap; }
+    tbody tr:last-child td { border-bottom: 0; }
+    .num { text-align: right; white-space: nowrap; }
+    .st {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 5px;
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .st-ok { background: var(--ok-soft); color: var(--ok); }
+    .st-run { background: var(--accent-soft); color: var(--accent); }
+    .st-skip { background: var(--surface-subtle); color: var(--text-muted); }
+
+    .kv-4 {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+      padding: 14px 0;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+    }
+    .kv-k { font-size: 13px; color: var(--text-muted); margin-bottom: 3px; }
+    .kv-v { font-size: 17px; font-weight: 700; letter-spacing: -0.02em; }
+    .kv-v.accent { color: var(--accent); }
+    .kv-v.ok { color: var(--ok); }
+
+    .note {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-left: 3px solid var(--accent);
+      background: var(--bg);
+      border-radius: 0 6px 6px 0;
+      font-size: 13px;
+    }
+    .note.ok { border-left-color: var(--ok); background: var(--ok-soft); }
+
+    /* ============================================================
+       CONCEPT A: LEFT VERTICAL TIMELINE + RIGHT PRECISION STAGE
+       ============================================================ */
+    .a-top {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .a-file { font-size: 15px; font-weight: 700; }
+    .a-meta { font-size: 13px; color: var(--text-muted); margin-top: 2px; }
+    .a-prog-pill {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 240px;
+    }
+    .a-track { flex: 1; height: 6px; border-radius: 999px; background: var(--surface-subtle); overflow: hidden; }
+    .a-fill { height: 100%; background: var(--accent); border-radius: 999px; transition: width 220ms var(--ease); }
+
+    .a-body {
+      display: grid;
+      grid-template-columns: 236px minmax(0, 1fr);
+      min-height: 360px;
+    }
+    .a-rail {
+      background: var(--bg);
+      border-right: 1px solid var(--border);
+      padding: 12px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .a-step {
+      position: relative;
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      width: 100%;
+      text-align: left;
+      font-family: inherit;
+      padding: 10px 10px;
+      border: 1px solid transparent;
+      border-radius: 7px;
+      background: transparent;
+      cursor: pointer;
+      transition: background-color 150ms var(--ease), border-color 150ms var(--ease);
+    }
+    .a-step:hover { background: rgba(255, 255, 255, 0.7); }
+    .a-step.selected {
+      background: var(--surface);
+      border-color: var(--border-strong);
+      box-shadow: 0 1px 2px rgba(17, 21, 19, 0.05);
+    }
+    .a-dot {
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      display: grid;
+      place-items: center;
+      font-size: 12px;
+      font-weight: 700;
+      flex-shrink: 0;
+      margin-top: 1px;
+      background: var(--surface-subtle);
+      color: var(--text-muted);
+    }
+    .a-step.done .a-dot { background: var(--ok-soft); color: var(--ok); }
+    .a-step.active .a-dot { background: var(--accent); color: #ffffff; }
+    .a-step-title { font-size: 13px; font-weight: 600; color: var(--text); }
+    .a-step-sub { font-size: 12px; color: var(--text-muted); margin-top: 1px; }
+    .a-step.active .a-step-sub { color: var(--accent); font-weight: 600; }
+    .a-step.done .a-step-sub { color: var(--ok); }
+
+    .a-stage { padding: 18px 22px; min-width: 0; }
+    .a-stage-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .a-stage-head h3 { margin: 0; font-size: 15px; font-weight: 700; }
+
+    /* ============================================================
+       CONCEPT B: CONTINUOUS SEGMENTED TRACK + ACCORDION LEDGER
+       ============================================================ */
+    .b-header {
+      padding: 18px 20px 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    .b-head-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+    .b-big-pct { font-size: 20px; font-weight: 700; color: var(--accent); letter-spacing: -0.02em; }
+    .b-segments {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 4px;
+    }
+    .b-seg {
+      height: 8px;
+      border-radius: 3px;
+      background: var(--surface-subtle);
+      overflow: hidden;
+    }
+    .b-seg.done { background: var(--ok); }
+    .b-seg-inner { height: 100%; background: var(--accent); transition: width 220ms var(--ease); }
+
+    .b-list { display: flex; flex-direction: column; }
+    .b-item { border-bottom: 1px solid var(--border); }
+    .b-item:last-child { border-bottom: 0; }
+    .b-row {
+      width: 100%;
+      border: 0;
+      background: var(--surface);
+      padding: 12px 20px;
+      display: grid;
+      grid-template-columns: 28px 140px minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 12px;
+      text-align: left;
+      font-family: inherit;
+      cursor: pointer;
+      transition: background-color 140ms var(--ease);
+    }
+    .b-row:hover { background: var(--bg); }
+    .b-item.open .b-row { background: var(--bg); }
+    .b-idx {
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      font-size: 12px;
+      font-weight: 700;
+      background: var(--surface-subtle);
+      color: var(--text-muted);
+    }
+    .b-item.done .b-idx { background: var(--ok-soft); color: var(--ok); }
+    .b-item.active .b-idx { background: var(--accent); color: #fff; }
+    .b-name { font-weight: 600; font-size: 13px; color: var(--text); }
+    .b-summary {
+      font-size: 13px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .b-item.active .b-summary { color: var(--accent); font-weight: 600; }
+    .b-chev { font-size: 12px; color: var(--text-muted); transition: transform 160ms var(--ease); }
+    .b-item.open .b-chev { transform: rotate(180deg); }
+    .b-drawer {
+      display: none;
+      padding: 0 20px 18px 60px;
+      background: var(--surface);
+    }
+    .b-item.open .b-drawer { display: block; }
+
+    /* ============================================================
+       CONCEPT C: DARK TELEMETRY COCKPIT + ARCHITECTURAL TABS
+       ============================================================ */
+    .c-cockpit {
+      background: var(--dark);
+      color: #f0f5f2;
+      padding: 18px 22px 0;
+    }
+    .c-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 16px;
+      flex-wrap: wrap;
+    }
+    .c-title { font-size: 15px; font-weight: 700; color: #ffffff; }
+    .c-sub { font-size: 13px; color: var(--dark-muted); }
+    .c-metrics {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 16px;
+      padding-bottom: 18px;
+    }
+    .c-mk { font-size: 12px; color: var(--dark-muted); margin-bottom: 4px; }
+    .c-mv { font-size: 22px; font-weight: 700; letter-spacing: -0.03em; color: #ffffff; }
+    .c-mv.mint { color: #5eead4; }
+    .c-progress { height: 4px; background: var(--dark-border); margin: 0 -22px; }
+    .c-progress-fill { height: 100%; background: #2dd4bf; transition: width 240ms var(--ease); }
+
+    .c-tabs {
+      display: flex;
+      overflow-x: auto;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+      padding: 0 14px;
+      gap: 4px;
+    }
+    .c-tab {
+      position: relative;
+      border: 0;
+      background: transparent;
+      padding: 12px 12px;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-muted);
+      cursor: pointer;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      transition: color 150ms var(--ease);
+    }
+    .c-tab:hover { color: var(--text); }
+    .c-tab.selected { color: var(--accent); font-weight: 700; }
+    .c-tab.selected::after {
+      content: "";
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      bottom: 0;
+      height: 2px;
+      background: var(--accent);
+    }
+    .c-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--border-strong);
+    }
+    .c-tab.done .c-dot { background: var(--ok); }
+    .c-tab.active .c-dot { background: var(--accent); }
+    .c-stage { padding: 18px 22px; }
+
+    @media (max-width: 780px) {
+      .a-body { grid-template-columns: 1fr; }
+      .a-rail { border-right: 0; border-bottom: 1px solid var(--border); flex-direction: row; overflow-x: auto; }
+      .a-step { min-width: 150px; }
+      .kv-4, .c-metrics { grid-template-columns: repeat(2, 1fr); }
+      .b-row { grid-template-columns: 24px 120px minmax(0, 1fr) auto; padding: 11px 14px; }
+      .b-drawer { padding: 0 14px 14px 14px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="page-bar">
+    <div class="page-bar-inner">
+      <div>
+        <div class="page-title">vcomp Studio · 「执行过程观测」3 套重构方案预览</div>
+        <div class="page-sub">以下 3 套方案均可直接点击任意步骤交互，并可切换模拟「压制中」与「已完成」状态</div>
+      </div>
+      <div class="sim-toggle" role="group" aria-label="模拟状态切换">
+        <button id="simRunning" class="active" onclick="setSim('running')">模拟：第 5 步压制中 (64.8%)</button>
+        <button id="simDone" onclick="setSim('done')">模拟：全部完成 (-87.7%)</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <!-- CONCEPT A -->
+    <section>
+      <div class="concept-head">
+        <h2>方案 A · 左侧纵列时间轴 + 右侧宽幅详情舞台（专业 IDE / 达芬奇风格）</h2>
+        <p>彻底解决 6 列横排卡片拥挤截断问题，左侧状态一目了然，右侧表格与图表空间充裕</p>
+      </div>
+      <div class="card">
+        <div class="a-top">
+          <div>
+            <div class="a-file">TG@datouhuiyuan1Bot (17).mp4</div>
+            <div class="a-meta" id="aMeta">中片标准寻优 (25.9 分钟) 走范式 B：5×6s 抽样 + Logit-Secant 锁死 VMAF ≥ 93.5</div>
+          </div>
+          <div class="a-prog-pill">
+            <div class="a-track"><div class="a-fill" id="aFill" style="width: 74%"></div></div>
+            <strong id="aPct">74%</strong>
+          </div>
+        </div>
+        <div class="a-body">
+          <div class="a-rail" id="aRail"></div>
+          <div class="a-stage" id="aStage"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CONCEPT B -->
+    <section>
+      <div class="concept-head">
+        <h2>方案 B · 连续分段进度条 + 折叠式执行账本（一屏纵览全部 6 步结论）</h2>
+        <p>已完成的步骤自动收起为一行核心摘要，正在执行的步骤自动展开，无需来回点切也能看全貌</p>
+      </div>
+      <div class="card">
+        <div class="b-header">
+          <div class="b-head-row">
+            <div>
+              <div class="a-file">TG@datouhuiyuan1Bot (17).mp4</div>
+              <div class="a-meta" id="bStatus">正在正式压制 (64.8%) · 预计剩余 11:20</div>
+            </div>
+            <div class="b-big-pct" id="bBigPct">64.8% · 剩 11:20</div>
+          </div>
+          <div class="b-segments" id="bSegments"></div>
+        </div>
+        <div class="b-list" id="bList"></div>
+      </div>
+    </section>
+
+    <!-- CONCEPT C -->
+    <section>
+      <div class="concept-head">
+        <h2>方案 C · 深色遥测驾驶舱 + 极简无边框步骤标签（仪表盘高对比风格）</h2>
+        <p>顶部深色仪器栏常驻 4 项最核心实时数字（进度 / 倒计时 / CRF / 预计省空间），下方极简白底看明细</p>
+      </div>
+      <div class="card">
+        <div class="c-cockpit">
+          <div class="c-top">
+            <div class="c-title">TG@datouhuiyuan1Bot (17).mp4</div>
+            <div class="c-sub" id="cSub">智能自适应 · 范式 B · Preset 6</div>
+          </div>
+          <div class="c-metrics" id="cMetrics"></div>
+          <div class="c-progress"><div class="c-progress-fill" id="cFill" style="width: 74%"></div></div>
+        </div>
+        <div class="c-tabs" id="cTabs"></div>
+        <div class="c-stage" id="cStage"></div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    let simMode = "running";
+    let aIdx = 4;
+    let bOpen = new Set([4]);
+    let cIdx = 4;
+
+    function getSteps() {
+      const done = simMode === "done";
+      return [
+        { title: "元数据与体检", sub: "7.3s · σ=0.7", summary: "1080×1920 H264 5900k · 25.9m · YDIF 14.6 · 噪点 σ=0.7 · 亮度充足", state: "done" },
+        { title: "四层锁参数", sub: "tune=5 · fgs=0", summary: "10-bit · tune=5 · QM=2/4 · TF=2 · 关 FGS · 关 VB · 64k Opus", state: "done" },
+        { title: "范式路由", sub: "范式 B", summary: "25.9 分钟长片 → 范式 B（5×6s 抽样 + Logit-Secant 寻优）", state: "done" },
+        { title: "抽样搜 CRF", sub: "锁定 CRF 39", summary: "4 轮收敛：CRF 36→42→40→39，锁定 CRF 39（VMAF 93.8，外推 145 MB）", state: "done" },
+        { title: "正式压制", sub: done ? "完成" : "64.8% · 剩 11:20", summary: done ? "Preset 6 · CRF 39 压制完成，耗时 34 分 06 秒 (0.76x)" : "Preset 6 · CRF 39 压制中 (64.8%) · 预计剩余 11:20", state: done ? "done" : "active" },
+        { title: "验收落盘", sub: done ? "-87.7%" : "待执行", summary: done ? "1136.7 MB → 140.0 MB (-87.7%) · 时长与完整性校验通过" : "等待正式压制完成后校验时长、体积缩减与 VMAF", state: done ? "done" : "pending" },
+      ];
+    }
+
+    function renderStepDetail(idx) {
+      const done = simMode === "done";
+      if (idx === 0) {
+        return `<table>
+          <thead><tr><th>来源</th><th>参数项</th><th>实测值</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr><td><span class="st st-skip">元数据</span></td><td><strong>分辨率 / 帧率</strong></td><td>1080×1920 · 30.000 fps · CFR</td><td>标准竖屏全高清恒定帧率源</td></tr>
+            <tr><td><span class="st st-skip">元数据</span></td><td><strong>源编码 / 码率 / BPP</strong></td><td>H264 · 5902 kbps · BPP 0.0949</td><td>存在明显码率冗余，压缩空间大</td></tr>
+            <tr><td><span class="st st-skip">元数据</span></td><td><strong>体积 / 时长 / 音频</strong></td><td>1136.70 MB · 25 分 54 秒 · AAC 128k</td><td>立体声 AAC，降档至 64k Opus</td></tr>
+            <tr><td><span class="st st-run">轻量体检</span></td><td><strong>画面动态度 (YDIF)</strong></td><td>均值 14.59 · 中位 13.80 · 峰值 41.2</td><td>常规实拍动态水平</td></tr>
+            <tr><td><span class="st st-run">轻量体检</span></td><td><strong>Wavelet-MAD 噪点 σ</strong></td><td>0.74</td><td>σ &lt; 4.0 干净数码源，关闭 FGS 省 6% 提速 44%</td></tr>
+            <tr><td><span class="st st-run">轻量体检</span></td><td><strong>亮度 YAVG / 暗帧</strong></td><td>YAVG 132.4 · 暗帧 0.0%</td><td>亮度充足，关闭 variance-boost 省 10% 体积</td></tr>
+          </tbody>
+        </table>`;
+      }
+      if (idx === 1) {
+        return `<table>
+          <thead><tr><th>参数项</th><th>锁定值</th><th>负责方</th><th>层级</th><th>依据说明</th></tr></thead>
+          <tbody>
+            <tr><td>scm / qm / tf</td><td>scm=2, qm=2/4, tf=2</td><td><span class="st st-ok">编码器原生</span></td><td>Layer 1</td><td>开启量化矩阵与轻度时域滤波，保持 32 帧金字塔</td></tr>
+            <tr><td>pix_fmt / tune</td><td>yuv420p10le, tune=5</td><td><span class="st st-run">自研策略表</span></td><td>Layer 2</td><td>balanced 档实拍启用 VMAF 感知优化省 ~28%</td></tr>
+            <tr><td>film-grain / VB</td><td>fgs=0, variance-boost=0</td><td><span class="st st-run">自研启发式</span></td><td>Layer 3</td><td>干净明亮源关闭冗余滤噪与暗部加码</td></tr>
+            <tr><td>preset</td><td>6</td><td><span class="st st-skip">用户覆盖</span></td><td>Layer 4</td><td>用户显式选择高速批量 Preset 6</td></tr>
+          </tbody>
+        </table>`;
+      }
+      if (idx === 2) {
+        return `<div class="kv-4">
+          <div><div class="kv-k">选定范式</div><div class="kv-v accent">范式 B · 闭环搜 CRF</div></div>
+          <div><div class="kv-k">起手 CRF</div><div class="kv-v">CRF 36</div></div>
+          <div><div class="kv-k">音频策略</div><div class="kv-v">64k Opus</div></div>
+          <div><div class="kv-k">抽样预算</div><div class="kv-v">5×6s (30s)</div></div>
+        </div>
+        <div class="note">长片 (25.9 分钟) 走范式 B 体检分层抽样：按动态度选取 5 段代表性镜头，Logit-Secant 4 步锁死 VMAF ≥ 93.5。</div>`;
+      }
+      if (idx === 3) {
+        return `<table>
+          <thead><tr><th>轮次</th><th>探针 CRF</th><th>实测画质</th><th class="num">外推全片体积</th><th class="num">耗时</th></tr></thead>
+          <tbody>
+            <tr><td>第 1 轮</td><td>CRF 36</td><td>VMAF 95.12 (最差 92.4)</td><td class="num">184.2 MB (16.2%)</td><td class="num">18.4s</td></tr>
+            <tr><td>第 2 轮</td><td>CRF 42</td><td>VMAF 92.34 (最差 89.1)</td><td class="num">118.5 MB (10.4%)</td><td class="num">17.9s</td></tr>
+            <tr style="background: var(--accent-soft)"><td>第 3 轮</td><td><strong>CRF 39 · 锁定</strong></td><td><strong>VMAF 93.81 (最差 90.8)</strong></td><td class="num"><strong>145.0 MB (12.8%)</strong></td><td class="num">18.1s</td></tr>
+          </tbody>
+        </table>`;
+      }
+      if (idx === 4) {
+        return `<div class="kv-4">
+          <div><div class="kv-k">压制进度</div><div class="kv-v accent">${done ? "100%" : "64.8%"}</div></div>
+          <div><div class="kv-k">预计剩余时间</div><div class="kv-v accent">${done ? "已完成" : "11:20"}</div></div>
+          <div><div class="kv-k">锁定 CRF / Preset</div><div class="kv-v">CRF 39 · P6</div></div>
+          <div><div class="kv-k">压制速率</div><div class="kv-v">0.76x 实时</div></div>
+        </div>
+        <div class="note ${done ? "ok" : ""}">${done ? "正式压制已完成（总耗时 34 分 06 秒），已自动转入验收落盘。" : "正在使用 SVT-AV1 10-bit (CRF 39 · Preset 6 · 64k Opus) 全速压制中，预计 11 分 20 秒后完成。"}</div>`;
+      }
+      return done
+        ? `<div class="kv-4">
+            <div><div class="kv-k">原体积 → 压制后</div><div class="kv-v">1136.7 → 140.0 MB</div></div>
+            <div><div class="kv-k">空间缩减</div><div class="kv-v ok">-87.7%</div></div>
+            <div><div class="kv-k">全片实测 VMAF</div><div class="kv-v accent">93.84</div></div>
+            <div><div class="kv-k">总耗时</div><div class="kv-v">34 分 06 秒</div></div>
+          </div>
+          <div class="note ok">验收通过并已原子落盘：<strong>TG@datouhuiyuan1Bot (17).mp4</strong>（共节省 996.7 MB）。</div>`
+        : `<div class="note">等待第 5 步正式压制完成后，自动校验时长一致性、体积防膨胀与全片 VMAF。</div>`;
+    }
+
+    function renderAll() {
+      const steps = getSteps();
+      const done = simMode === "done";
+      const totalPct = done ? 100 : 74;
+
+      // Concept A
+      document.getElementById("aFill").style.width = totalPct + "%";
+      document.getElementById("aPct").textContent = totalPct + "%";
+      document.getElementById("aRail").innerHTML = steps.map((s, i) => `
+        <button type="button" class="a-step ${s.state} ${i === aIdx ? "selected" : ""}" onclick="aIdx=${i}; renderAll()">
+          <span class="a-dot">${s.state === "done" ? "✓" : (i + 1)}</span>
+          <div>
+            <div class="a-step-title">${i + 1}. ${s.title}</div>
+            <div class="a-step-sub">${s.sub}</div>
+          </div>
+        </button>
+      `).join("");
+      document.getElementById("aStage").innerHTML = `
+        <div class="a-stage-head">
+          <h3>第 ${aIdx + 1} 步 · ${steps[aIdx].title}</h3>
+          <span class="st ${steps[aIdx].state === "done" ? "st-ok" : (steps[aIdx].state === "active" ? "st-run" : "st-skip")}">${steps[aIdx].sub}</span>
+        </div>
+        ${renderStepDetail(aIdx)}
+      `;
+
+      // Concept B
+      document.getElementById("bStatus").textContent = done
+        ? "已完成验收落盘：1136.7 MB → 140.0 MB (-87.7%)"
+        : "正在正式压制 (64.8%) · 预计剩余 11:20";
+      document.getElementById("bBigPct").textContent = done ? "100% · -87.7%" : "64.8% · 剩 11:20";
+      document.getElementById("bSegments").innerHTML = steps.map(s => {
+        if (s.state === "done") return '<div class="b-seg done"></div>';
+        if (s.state === "active") return '<div class="b-seg"><div class="b-seg-inner" style="width: 65%"></div></div>';
+        return '<div class="b-seg"></div>';
+      }).join("");
+      document.getElementById("bList").innerHTML = steps.map((s, i) => `
+        <div class="b-item ${s.state} ${bOpen.has(i) ? "open" : ""}">
+          <button type="button" class="b-row" onclick="toggleB(${i})">
+            <span class="b-idx">${s.state === "done" ? "✓" : (i + 1)}</span>
+            <span class="b-name">${s.title}</span>
+            <span class="b-summary">${s.summary}</span>
+            <span class="b-chev">▾</span>
+          </button>
+          <div class="b-drawer">${renderStepDetail(i)}</div>
+        </div>
+      `).join("");
+
+      // Concept C
+      document.getElementById("cFill").style.width = totalPct + "%";
+      document.getElementById("cMetrics").innerHTML = `
+        <div><div class="c-mk">当前阶段进度</div><div class="c-mv mint">${done ? "100%" : "64.8%"}</div></div>
+        <div><div class="c-mk">预计剩余时间</div><div class="c-mv">${done ? "已完成" : "11:20"}</div></div>
+        <div><div class="c-mk">锁定编码参数</div><div class="c-mv">CRF 39 · P6</div></div>
+        <div><div class="c-mk">${done ? "实际空间缩减" : "预计压制后体积"}</div><div class="c-mv mint">${done ? "-87.7% (140M)" : "~145 MB (-87%)"}</div></div>
+      `;
+      document.getElementById("cTabs").innerHTML = steps.map((s, i) => `
+        <button type="button" class="c-tab ${s.state} ${i === cIdx ? "selected" : ""}" onclick="cIdx=${i}; renderAll()">
+          <span class="c-dot"></span>${i + 1}. ${s.title}
+        </button>
+      `).join("");
+      document.getElementById("cStage").innerHTML = renderStepDetail(cIdx);
+    }
+
+    function toggleB(i) {
+      if (bOpen.has(i)) bOpen.delete(i);
+      else bOpen.add(i);
+      renderAll();
+    }
+
+    function setSim(mode) {
+      simMode = mode;
+      document.getElementById("simRunning").classList.toggle("active", mode === "running");
+      document.getElementById("simDone").classList.toggle("active", mode === "done");
+      aIdx = mode === "done" ? 5 : 4;
+      cIdx = mode === "done" ? 5 : 4;
+      bOpen = new Set([mode === "done" ? 5 : 4]);
+      renderAll();
+    }
+
+    renderAll();
+  </script>
+</body>
+</html>

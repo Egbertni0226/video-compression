@@ -18,7 +18,13 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from vcomp.config import CompressionMode, VcompConfig
-from vcomp.deps import detect_system_ram_gb, run_doctor, terminate_process_tree
+from vcomp.deps import (
+    detect_system_ram_gb,
+    resume_process_tree,
+    run_doctor,
+    suspend_process_tree,
+    terminate_process_tree,
+)
 from vcomp.encoders.ffmpeg_av1 import build_ffmpeg_command
 from vcomp.pipeline import PipelineCallbacks, execute_video_pipeline
 from vcomp.planner import AdaptivePlan, DecisionEntry, build_adaptive_plan
@@ -161,7 +167,10 @@ class StudioManager:
         self._scan_recursive: bool = True
 
         self._running = False
+        self._paused = False
         self._cancel_event = threading.Event()
+        self._resume_event = threading.Event()
+        self._resume_event.set()
         self._active_procs: set[subprocess.Popen[Any]] = set()
         self._worker_thread: threading.Thread | None = None
 
@@ -205,6 +214,7 @@ class StudioManager:
                 "scan_path": self._scan_path_str,
                 "scan_recursive": self._scan_recursive,
                 "is_running": self._running,
+                "is_paused": self._paused,
                 "ram_gb": self._ram_gb,
                 "hardware_budget": {
                     "batch_concurrency": default_cfg.resolved_batch_concurrency(self._ram_gb),
@@ -388,7 +398,9 @@ class StudioManager:
                 raise ValueError("队列为空，请先扫描视频文件或目录")
 
             self._running = True
+            self._paused = False
             self._cancel_event.clear()
+            self._resume_event.set()
 
         self._worker_thread = threading.Thread(
             target=self._run_worker,
@@ -408,10 +420,46 @@ class StudioManager:
                 terminate_process_tree(proc)
                 return
             self._active_procs.add(proc)
+            if self._paused:
+                suspend_process_tree(proc)
+
+    def pause(self) -> dict[str, Any]:
+        with self._lock:
+            if not self._running or self._paused:
+                return self.get_snapshot()
+            self._paused = True
+            self._resume_event.clear()
+            procs = [p for p in self._active_procs if p.poll() is None]
+            for task in self._tasks.values():
+                if task.status == "running" and not task.status_text.startswith("已暂停"):
+                    task.status_text = f"已暂停 · {task.status_text}"
+        for proc in procs:
+            suspend_process_tree(proc)
+        snap = self.get_snapshot()
+        self._broadcast("snapshot", snap)
+        return snap
+
+    def resume(self) -> dict[str, Any]:
+        with self._lock:
+            if not self._running or not self._paused:
+                return self.get_snapshot()
+            self._paused = False
+            self._resume_event.set()
+            procs = [p for p in self._active_procs if p.poll() is None]
+            for task in self._tasks.values():
+                if task.status == "running" and task.status_text.startswith("已暂停 · "):
+                    task.status_text = task.status_text.removeprefix("已暂停 · ")
+        for proc in procs:
+            resume_process_tree(proc)
+        snap = self.get_snapshot()
+        self._broadcast("snapshot", snap)
+        return snap
 
     def stop(self) -> dict[str, Any]:
         self._cancel_event.set()
+        self._resume_event.set()
         with self._lock:
+            self._paused = False
             procs = list(self._active_procs)
             self._active_procs.clear()
             for task in self._tasks.values():
@@ -439,17 +487,24 @@ class StudioManager:
                 if len(self._tasks[tid].logs) > 200:
                     self._tasks[tid].logs = self._tasks[tid].logs[-200:]
 
+    def _wait_if_paused(self) -> bool:
+        """Block while paused; return False if cancelled."""
+        while not self._resume_event.wait(timeout=0.3):
+            if self._cancel_event.is_set():
+                return False
+        return not self._cancel_event.is_set()
+
     def _run_worker(self, target_ids: list[str], config: VcompConfig, overrides: set[str]) -> None:
         max_concurrent = config.resolved_batch_concurrency(self._ram_gb)
         try:
             if max_concurrent <= 1 or len(target_ids) <= 1:
                 for tid in target_ids:
-                    if self._cancel_event.is_set():
+                    if not self._wait_if_paused():
                         break
                     self._process_one(tid, config, overrides)
             else:
                 def _run_if_active(tid: str) -> None:
-                    if not self._cancel_event.is_set():
+                    if self._wait_if_paused():
                         self._process_one(tid, config, overrides)
 
                 with ThreadPoolExecutor(max_workers=max_concurrent) as pool:
@@ -457,6 +512,8 @@ class StudioManager:
         finally:
             with self._lock:
                 self._running = False
+                self._paused = False
+                self._resume_event.set()
             self._broadcast("snapshot", self.get_snapshot())
 
     def _process_one(self, tid: str, config: VcompConfig, overrides: set[str]) -> None:
