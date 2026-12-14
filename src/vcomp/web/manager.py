@@ -225,6 +225,9 @@ class StudioManager:
             }
 
     def scan(self, path_str: str, recursive: bool = True) -> dict[str, Any]:
+        with self._lock:
+            if self._running:
+                raise RuntimeError("当前有压缩任务正在运行或暂停中，请等待完成或停止后再重新扫描")
         target = resolve_user_input_path(path_str)
         if not target.exists():
             raise FileNotFoundError(f"路径不存在: {target}")

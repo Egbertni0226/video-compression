@@ -155,6 +155,8 @@ def create_app(manager: StudioManager | None = None) -> FastAPI:
             return await asyncio.to_thread(studio.scan, req.path, req.recursive)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
