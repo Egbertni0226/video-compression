@@ -141,7 +141,9 @@ def encode_ultimate(
             "未检测到 SvtAv1EncApp，无法运行极致天花板模式。请先执行 `brew install svt-av1`。"
         )
 
-    temp_dir = output_path.parent / ".vcomp_tmp" / f"{input_path.stem}_av1an"
+    custom_tmp = config.resolved_temp_dir()
+    base_tmp = custom_tmp if custom_tmp is not None else (output_path.parent / ".vcomp_tmp")
+    temp_dir = base_tmp / f"{input_path.stem}_av1an"
     temp_dir.mkdir(parents=True, exist_ok=True)
 
     needs_remux = config.container == ContainerFormat.MP4
@@ -156,7 +158,7 @@ def encode_ultimate(
         shim_dir = _create_ffmpeg_compat_shim(real_ffmpeg, temp_dir / "_compat_bin")
         env["PATH"] = f"{shim_dir}{os.pathsep}{env.get('PATH', '')}"
 
-    proc = subprocess.Popen(cmd, env=env, **popen_group_kwargs())
+    proc = subprocess.Popen(cmd, env=env, **popen_group_kwargs(priority=config.process_priority))
     if on_process is not None:
         on_process(proc)
 

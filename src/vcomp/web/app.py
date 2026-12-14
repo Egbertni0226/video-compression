@@ -120,6 +120,16 @@ class SetupRequest(BaseModel):
     include_ultimate: bool = False
 
 
+class SystemSettingsRequest(BaseModel):
+    cpu_limit_pct: int = Field(default=100, ge=10, le=100)
+    process_priority: Literal["low", "normal", "high"] = "normal"
+    memory_budget_gb: float = Field(default=0.0, ge=0.0, le=256.0)
+    low_memory_mode: bool = False
+    batch_concurrency: int = Field(default=0, ge=0, le=4)
+    prevent_sleep: bool = True
+    temp_dir: str = ""
+
+
 def create_app(manager: StudioManager | None = None) -> FastAPI:
     ensure_local_bin_on_path()
     studio = manager or StudioManager()
@@ -217,6 +227,17 @@ def create_app(manager: StudioManager | None = None) -> FastAPI:
     @app.get("/api/doctor")
     async def get_doctor() -> dict[str, Any]:
         return await asyncio.to_thread(studio.doctor)
+
+    @app.get("/api/system-settings")
+    async def get_system_settings() -> dict[str, Any]:
+        return studio.get_system_settings()
+
+    @app.post("/api/system-settings")
+    async def save_system_settings(req: SystemSettingsRequest) -> dict[str, Any]:
+        try:
+            return await asyncio.to_thread(studio.update_system_settings, req.model_dump())
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"保存系统设置失败: {exc}") from exc
 
     @app.get("/api/history")
     async def get_history(limit: int = 50, status: str | None = None) -> dict[str, Any]:

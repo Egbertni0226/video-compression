@@ -203,26 +203,88 @@ class VcompConfig(BaseModel):
         description="Concurrent videos in batch queue (0 = auto based on RAM & CPU)",
     )
 
+    # System resource & runtime settings (persisted in vcomp.toml)
+    cpu_limit_pct: int = Field(
+        default=100,
+        ge=10,
+        le=100,
+        description="CPU usage cap percentage (100 = full speed; <100 maps to SVT-AV1 lp & FFmpeg -threads)",
+    )
+    process_priority: Literal["low", "normal", "high"] = Field(
+        default="normal",
+        description="OS process priority for encoders: low (background quiet), normal, high",
+    )
+    memory_budget_gb: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=256.0,
+        description="Memory budget cap in GB (0 = auto detect physical RAM)",
+    )
+    low_memory_mode: bool = Field(
+        default=False,
+        description="Reduce SVT-AV1 lookahead buffer (lookahead=33) to lower RAM by ~25-35%",
+    )
+    prevent_sleep: bool = Field(
+        default=True,
+        description="Prevent macOS/Windows system sleep while encoding batches are running",
+    )
+    temp_dir: str | None = Field(
+        default=None,
+        description="Optional custom temporary directory for sample probes and Av1an chunks",
+    )
+
+    def effective_ram_gb(self, system_ram_gb: float | None = None) -> float | None:
+        """Return effective RAM budget in GB honoring user memory_budget_gb cap."""
+        if self.memory_budget_gb > 0:
+            if system_ram_gb is not None:
+                return min(system_ram_gb, self.memory_budget_gb)
+            return self.memory_budget_gb
+        return system_ram_gb
+
+    def resolved_cpu_threads(self) -> int | None:
+        """Return explicit thread/lp cap when cpu_limit_pct < 100, else None (auto full speed)."""
+        if self.cpu_limit_pct >= 100:
+            return None
+        cpu_count = os.cpu_count() or 4
+        return max(1, round(cpu_count * (self.cpu_limit_pct / 100.0)))
+
+    def resolved_temp_dir(self) -> Path | None:
+        """Return custom temp directory Path if configured, else None."""
+        if not self.temp_dir or not self.temp_dir.strip():
+            return None
+        p = Path(self.temp_dir.strip()).expanduser()
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
     def resolved_workers(self, ram_gb: float | None = None, pixels: int = 0) -> int:
-        """Compute safe Av1an worker count from CPU cores, system RAM, and resolution."""
+        """Compute safe Av1an worker count from CPU cap, memory budget, and resolution."""
         if self.av1an_workers > 0:
             return self.av1an_workers
-        cpu_count = os.cpu_count() or 4
-        by_cpu = max(2, min(8, cpu_count // 2))
-        if ram_gb is None:
+        eff_cpu = self.resolved_cpu_threads() or (os.cpu_count() or 4)
+        by_cpu = max(1, min(8, max(1, eff_cpu // 2)))
+        eff_ram = self.effective_ram_gb(ram_gb)
+        if eff_ram is None:
             return min(4, by_cpu)
         per_worker_gb = 6.0 if pixels > 2_500_000 else (2.5 if pixels > 1_000_000 else 1.5)
-        reserve_gb = max(3.0, ram_gb * 0.25)
-        by_ram = max(1, int((ram_gb - reserve_gb) // per_worker_gb))
+        if self.low_memory_mode:
+            per_worker_gb *= 0.72
+        reserve_gb = max(2.0, eff_ram * 0.25) if self.memory_budget_gb <= 0 else 0.5
+        by_ram = max(1, int((eff_ram - reserve_gb) // per_worker_gb))
         return max(1, min(by_cpu, by_ram))
 
     def resolved_probe_parallelism(self, ram_gb: float | None = None, pixels: int = 0) -> int:
         """Compute parallel sample probe count during Paradigm B CRF search."""
-        if ram_gb is None or ram_gb < 14.0:
+        eff_cpu = self.resolved_cpu_threads() or (os.cpu_count() or 4)
+        if eff_cpu <= 2:
             return 1
-        if ram_gb >= 24.0:
-            return 2 if pixels > 2_500_000 else 3
-        return 1 if pixels > 2_500_000 else 2
+        eff_ram = self.effective_ram_gb(ram_gb)
+        if eff_ram is None or eff_ram < 12.0:
+            return 1
+        if eff_ram >= 24.0:
+            cap = 2 if pixels > 2_500_000 else 3
+        else:
+            cap = 1 if pixels > 2_500_000 else 2
+        return max(1, min(cap, max(1, eff_cpu // 2)))
 
     def resolved_batch_concurrency(self, ram_gb: float | None = None) -> int:
         """Compute concurrent video jobs in Web batch queue (0 = auto)."""
@@ -230,8 +292,9 @@ class VcompConfig(BaseModel):
             return self.batch_concurrency
         if self.mode == CompressionMode.ULTIMATE:
             return 1
-        cpu_count = os.cpu_count() or 4
-        if ram_gb is not None and ram_gb >= 24.0 and cpu_count >= 12:
+        eff_cpu = self.resolved_cpu_threads() or (os.cpu_count() or 4)
+        eff_ram = self.effective_ram_gb(ram_gb)
+        if eff_ram is not None and eff_ram >= 20.0 and eff_cpu >= 10:
             return 2
         return 1
 

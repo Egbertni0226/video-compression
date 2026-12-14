@@ -110,6 +110,12 @@ def build_svtav1_params(
     else:
         params["enable-variance-boost"] = "0"
 
+    cpu_threads = config.resolved_cpu_threads()
+    if cpu_threads is not None:
+        params["lp"] = str(cpu_threads)
+    if config.low_memory_mode:
+        params["lookahead"] = "33"
+
     if config.content_type == ContentType.LIVE:
         if config.film_grain > 0:
             params["film-grain"] = str(config.film_grain)

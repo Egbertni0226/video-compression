@@ -688,6 +688,34 @@
     .toggle input:checked + .toggle-slider { background: var(--accent); }
     .toggle input:checked + .toggle-slider::before { transform: translateX(18px); }
 
+    .cpu-preset-group {
+      display: inline-flex;
+      gap: 4px;
+      margin-right: 10px;
+    }
+    .cpu-preset-btn {
+      height: 26px;
+      padding: 0 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-muted);
+      font-family: inherit;
+      font-size: 0.72rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .cpu-preset-btn:hover { border-color: var(--accent); color: var(--accent); }
+    .cpu-preset-btn.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+    .sys-save-hint {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ok);
+      opacity: 0;
+      transition: opacity 180ms var(--ease);
+    }
+    .sys-save-hint.show { opacity: 1; }
+
     .range-wrap { display: flex; align-items: center; gap: 10px; min-width: 210px; }
     .range-wrap input[type="range"] { flex: 1; accent-color: var(--accent); }
     .range-val { font-weight: 700; min-width: 48px; text-align: right; font-size: var(--text-sm); }
@@ -1480,6 +1508,10 @@
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="5.8" stroke="currentColor" stroke-width="1.5"/><path d="M8 4.8V8l2.2 1.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
           <span>压缩历史</span>
         </button>
+        <button type="button" class="nav-item" data-main="settings" onclick="switchMainView('settings')">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.5"/><path d="M8 2.2v1.3M8 12.5v1.3M2.2 8h1.3M12.5 8h1.3M3.9 3.9l.95.95M11.15 11.15l.95.95M12.1 3.9l-.95.95M4.85 11.15l-.95.95" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <span>系统设置</span>
+        </button>
         <button type="button" class="nav-item" data-main="doctor" onclick="switchMainView('doctor')">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="5.8" stroke="currentColor" stroke-width="1.5"/><path d="M8 7.2v3.6M8 5.2h.01" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
           <span>关于与诊断</span>
@@ -2102,7 +2134,157 @@
         </div>
       </div>
 
-      <!-- ==================== MAIN VIEW 3: ABOUT & DIAGNOSTICS ==================== -->
+      <!-- ==================== MAIN VIEW 3: SYSTEM SETTINGS ==================== -->
+      <div id="view-settings" class="view-panel">
+        <div class="page-inner">
+          <div class="page-head">
+            <div>
+              <h1>系统设置</h1>
+              <p>控制本机 CPU 占用上限、内存预算、进程优先级与防休眠，设置持久化至本地 vcomp.toml，对后续任务自动生效</p>
+            </div>
+            <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+              <span class="sys-save-hint" id="sysSaveHint">已保存并生效 ✓</span>
+              <button type="button" class="btn-secondary" onclick="resetSystemSettings()">恢复默认</button>
+              <button type="button" class="btn-primary" id="saveSysBtn" onclick="saveSystemSettings()">保存设置</button>
+            </div>
+          </div>
+
+          <!-- Live Hardware & Effective Budget Summary -->
+          <div class="card sec-block">
+            <div class="kpi-strip" style="border-top: 0;">
+              <div class="kpi-cell">
+                <div class="kv-label">本机 CPU / 分配核心</div>
+                <div class="kv-val accent" id="sysKpiCpu">-</div>
+              </div>
+              <div class="kpi-cell">
+                <div class="kv-label">内存预算 / 预计峰值</div>
+                <div class="kv-val" id="sysKpiRam">-</div>
+              </div>
+              <div class="kpi-cell">
+                <div class="kv-label">队列并发 / 抽样并行</div>
+                <div class="kv-val" id="sysKpiConc">-</div>
+              </div>
+              <div class="kpi-cell">
+                <div class="kv-label">调度优先级 / 防休眠</div>
+                <div class="kv-val ok" id="sysKpiPolicy">-</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Compute & Memory Controls -->
+          <section class="sec-block">
+            <div class="sec-head"><h2>CPU 与内存资源配额</h2></div>
+            <div class="card">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">CPU 占用上限</div>
+                  <div class="setting-desc">映射到 SVT-AV1 原生逻辑核数 (lp) 与 FFmpeg 线程数；设为 50% 可边压片边流畅办公</div>
+                </div>
+                <div class="setting-ctrl" style="flex-wrap: wrap; justify-content: flex-end;">
+                  <div class="cpu-preset-group" id="cpuPresetGroup">
+                    <button type="button" class="cpu-preset-btn" data-pct="25" onclick="setCpuPreset(25)">25%</button>
+                    <button type="button" class="cpu-preset-btn" data-pct="50" onclick="setCpuPreset(50)">50%</button>
+                    <button type="button" class="cpu-preset-btn" data-pct="75" onclick="setCpuPreset(75)">75%</button>
+                    <button type="button" class="cpu-preset-btn" data-pct="100" onclick="setCpuPreset(100)">100%</button>
+                  </div>
+                  <div class="range-wrap" style="min-width: 190px;">
+                    <input type="range" id="sysCpuSlider" min="20" max="100" step="5" value="100" oninput="onSysInputChanged()" />
+                    <span class="range-val" id="sysCpuReadout" style="min-width: 78px;">100%</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">编码进程调度优先级</div>
+                  <div class="setting-desc">后台静默模式（macOS nice +10 / Windows Below Normal）优先把 CPU 让给前台软件</div>
+                </div>
+                <div class="setting-ctrl">
+                  <select class="pill-select" id="sysPrioritySel" onchange="onSysInputChanged()">
+                    <option value="low">后台静默（不卡办公）</option>
+                    <option value="normal" selected>正常（默认推荐）</option>
+                    <option value="high">性能优先</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">内存预算上限 (GB)</div>
+                  <div class="setting-desc">用于动态约束批量并发数、抽样并行度与 Av1an Worker 数，避免高分辨率多开爆内存</div>
+                </div>
+                <div class="setting-ctrl">
+                  <select class="pill-select" id="sysRamSel" onchange="onSysInputChanged()">
+                    <option value="0" selected>自动（按本机物理内存）</option>
+                    <option value="4">4 GB（低内存保护）</option>
+                    <option value="8">8 GB</option>
+                    <option value="12">12 GB</option>
+                    <option value="16">16 GB</option>
+                    <option value="24">24 GB</option>
+                    <option value="32">32 GB</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">低内存编码模式（缩减 Lookahead 缓冲）</div>
+                  <div class="setting-desc">将 SVT-AV1 前瞻帧缓冲设为 33，单实例可再省约 25%~35% 内存（体积仅微增 ~1%）</div>
+                </div>
+                <div class="setting-ctrl">
+                  <label class="toggle"><input type="checkbox" id="sysLowRamSw" onchange="onSysInputChanged()" /><span class="toggle-slider"></span></label>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">批量队列同时压制任务数</div>
+                  <div class="setting-desc">多核大内存机器（如 32GB Windows）压短视频时设为 2~3 可显著提升总吞吐</div>
+                </div>
+                <div class="setting-ctrl">
+                  <select class="pill-select" id="sysBatchSel" onchange="onSysInputChanged()">
+                    <option value="0" selected>自动（按核心与内存）</option>
+                    <option value="1">1 条（单任务最省内存）</option>
+                    <option value="2">2 条并发</option>
+                    <option value="3">3 条并发</option>
+                    <option value="4">4 条并发</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Runtime & Storage Controls -->
+          <section class="sec-block">
+            <div class="sec-head"><h2>挂机与缓存目录</h2></div>
+            <div class="card">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">压制期间防止系统休眠</div>
+                  <div class="setting-desc">macOS 自动挂载 caffeinate，Windows 启用防休眠锁，避免大目录挂机中途休眠停滞</div>
+                </div>
+                <div class="setting-ctrl">
+                  <label class="toggle"><input type="checkbox" id="sysSleepSw" checked onchange="onSysInputChanged()" /><span class="toggle-slider"></span></label>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">临时缓存目录（抽样与分镜切片）</div>
+                  <div class="setting-desc">留空使用系统默认临时目录；可指定到大容量磁盘或高速 SSD，避免占满系统盘</div>
+                </div>
+                <div class="setting-ctrl" style="min-width: 340px; max-width: 460px; flex: 1;">
+                  <input class="path-input" id="sysTempInput" type="text" placeholder="默认（系统临时目录）" style="height: 36px; font-size: var(--text-sm);" />
+                  <button type="button" class="btn-secondary" style="height: 36px; padding: 0 12px; white-space: nowrap;" onclick="pickTempDir()">选择</button>
+                  <button type="button" class="btn-secondary" style="height: 36px; padding: 0 10px; white-space: nowrap;" onclick="document.getElementById('sysTempInput').value=''">清空</button>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <!-- ==================== MAIN VIEW 4: ABOUT & DIAGNOSTICS ==================== -->
       <div id="view-doctor" class="view-panel">
         <div class="page-inner">
           <div class="page-head">
@@ -2175,6 +2357,7 @@
       });
       if (view === "doctor") loadDoctor();
       if (view === "history") loadHistory();
+      if (view === "settings") loadSystemSettings();
     }
 
     function goFlowStep(step) {
@@ -3558,6 +3741,126 @@
           );
         }).join("");
       } catch (e) { showError("加载压缩历史失败: " + e.message); }
+    }
+
+    let sysHwInfo = { cpu_cores: 8, ram_gb: 16 };
+
+    function setCpuPreset(pct) {
+      document.getElementById("sysCpuSlider").value = String(pct);
+      onSysInputChanged();
+    }
+
+    function onSysInputChanged() {
+      const cpuPct = parseInt(document.getElementById("sysCpuSlider").value, 10) || 100;
+      const prio = document.getElementById("sysPrioritySel").value;
+      const ramBudget = parseFloat(document.getElementById("sysRamSel").value) || 0;
+      const lowRam = document.getElementById("sysLowRamSw").checked;
+      const batchConc = parseInt(document.getElementById("sysBatchSel").value, 10) || 0;
+      const prevSleep = document.getElementById("sysSleepSw").checked;
+
+      const cores = sysHwInfo.cpu_cores || 8;
+      const physRam = sysHwInfo.ram_gb || 16;
+      const effThreads = cpuPct >= 100 ? cores : Math.max(1, Math.round(cores * cpuPct / 100));
+      const effRam = ramBudget > 0 ? Math.min(physRam, ramBudget) : physRam;
+      const effBatch = batchConc > 0 ? batchConc : (effRam >= 20 && effThreads >= 10 ? 2 : 1);
+      const effProbe = effThreads <= 2 || effRam < 12 ? 1 : Math.max(1, Math.min(effRam >= 24 ? 3 : 2, Math.max(1, Math.floor(effThreads / 2))));
+      const perJobGb = lowRam ? 1.6 : 2.3;
+      const estPeak = Math.min(effRam, Math.max(perJobGb, effBatch * perJobGb)).toFixed(1);
+
+      document.getElementById("sysCpuReadout").textContent = cpuPct + "% · " + effThreads + " 核";
+      document.querySelectorAll("#cpuPresetGroup .cpu-preset-btn").forEach(btn => {
+        btn.classList.toggle("active", parseInt(btn.dataset.pct, 10) === cpuPct);
+      });
+
+      document.getElementById("sysKpiCpu").innerHTML = effThreads + '<span class="kv-denom">/ ' + cores + ' 核 (' + cpuPct + '%)</span>';
+      document.getElementById("sysKpiRam").innerHTML = (ramBudget > 0 ? (ramBudget + " GB") : (physRam + " GB")) + '<span class="kv-denom">峰值 ~' + estPeak + ' GB</span>';
+      document.getElementById("sysKpiConc").innerHTML = effBatch + ' 条<span class="kv-denom">抽样并行 ' + effProbe + '</span>';
+      const prioTxt = { low: "后台静默", normal: "正常调度", high: "性能优先" }[prio] || "正常调度";
+      document.getElementById("sysKpiPolicy").innerHTML = prioTxt + '<span class="kv-denom">' + (prevSleep ? "防休眠开" : "允许休眠") + '</span>';
+    }
+
+    async function loadSystemSettings() {
+      try {
+        const res = await fetch("/api/system-settings");
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "读取系统设置失败");
+        if (data.hardware) {
+          sysHwInfo.cpu_cores = data.hardware.cpu_cores || 8;
+          sysHwInfo.ram_gb = data.hardware.ram_gb || 16;
+        }
+        document.getElementById("sysCpuSlider").value = String(data.cpu_limit_pct ?? 100);
+        document.getElementById("sysPrioritySel").value = data.process_priority || "normal";
+        document.getElementById("sysRamSel").value = String(data.memory_budget_gb ?? 0);
+        document.getElementById("sysLowRamSw").checked = Boolean(data.low_memory_mode);
+        document.getElementById("sysBatchSel").value = String(data.batch_concurrency ?? 0);
+        document.getElementById("sysSleepSw").checked = data.prevent_sleep !== false;
+        document.getElementById("sysTempInput").value = data.temp_dir || "";
+        syncAllCustomSelects();
+        onSysInputChanged();
+      } catch (e) { showError("读取系统设置失败: " + e.message); }
+    }
+
+    async function saveSystemSettings() {
+      showError("");
+      const btn = document.getElementById("saveSysBtn");
+      const hint = document.getElementById("sysSaveHint");
+      btn.disabled = true;
+      const payload = {
+        cpu_limit_pct: parseInt(document.getElementById("sysCpuSlider").value, 10) || 100,
+        process_priority: document.getElementById("sysPrioritySel").value,
+        memory_budget_gb: parseFloat(document.getElementById("sysRamSel").value) || 0,
+        low_memory_mode: document.getElementById("sysLowRamSw").checked,
+        batch_concurrency: parseInt(document.getElementById("sysBatchSel").value, 10) || 0,
+        prevent_sleep: document.getElementById("sysSleepSw").checked,
+        temp_dir: document.getElementById("sysTempInput").value.trim(),
+      };
+      try {
+        const res = await fetch("/api/system-settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "保存失败");
+        if (data.hardware) {
+          sysHwInfo.cpu_cores = data.hardware.cpu_cores || sysHwInfo.cpu_cores;
+          sysHwInfo.ram_gb = data.hardware.ram_gb || sysHwInfo.ram_gb;
+        }
+        onSysInputChanged();
+        hint.classList.add("show");
+        setTimeout(() => hint.classList.remove("show"), 2200);
+      } catch (e) { showError(e.message); }
+      finally { btn.disabled = false; }
+    }
+
+    async function resetSystemSettings() {
+      document.getElementById("sysCpuSlider").value = "100";
+      document.getElementById("sysPrioritySel").value = "normal";
+      document.getElementById("sysRamSel").value = "0";
+      document.getElementById("sysLowRamSw").checked = false;
+      document.getElementById("sysBatchSel").value = "0";
+      document.getElementById("sysSleepSw").checked = true;
+      document.getElementById("sysTempInput").value = "";
+      syncAllCustomSelects();
+      onSysInputChanged();
+      await saveSystemSettings();
+    }
+
+    async function pickTempDir() {
+      showError("");
+      try {
+        const cur = document.getElementById("sysTempInput").value.trim();
+        const res = await fetch("/api/pick", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ kind: "folder", initial_path: cur || null }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "无法打开文件夹选择器");
+        if (!data.cancelled && data.path) {
+          document.getElementById("sysTempInput").value = data.path;
+        }
+      } catch (e) { showError(e.message); }
     }
 
     async function loadDoctor() {

@@ -17,8 +17,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from vcomp.config import CompressionMode, VcompConfig
+from vcomp.config import CompressionMode, VcompConfig, load_config, save_config
 from vcomp.deps import (
+    SleepInhibitor,
     detect_system_ram_gb,
     resume_process_tree,
     run_doctor,
@@ -177,6 +178,9 @@ class StudioManager:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
         self._ram_gb = detect_system_ram_gb()
+        self._cpu_cores = os.cpu_count() or 4
+        self._sleep_inhibitor = SleepInhibitor()
+        self._system_cfg: VcompConfig = load_config()
 
     def attach_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
@@ -207,20 +211,101 @@ class StudioManager:
 
             self._loop.call_soon_threadsafe(_put)
 
-    def get_snapshot(self) -> dict[str, Any]:
-        default_cfg = VcompConfig()
+    def get_system_settings(self) -> dict[str, Any]:
         with self._lock:
+            cfg = self._system_cfg
+            eff_threads = cfg.resolved_cpu_threads() or self._cpu_cores
+            eff_ram = cfg.effective_ram_gb(self._ram_gb)
+            batch_conc = cfg.resolved_batch_concurrency(self._ram_gb)
+            probe_par = cfg.resolved_probe_parallelism(self._ram_gb, 1920 * 1080)
+            av1an_w = cfg.resolved_workers(self._ram_gb, 1920 * 1080)
+            per_job_gb = 1.6 if cfg.low_memory_mode else 2.3
+            est_peak_gb = round(min(eff_ram or 99.0, max(per_job_gb, batch_conc * per_job_gb)), 1)
+            return {
+                "cpu_limit_pct": cfg.cpu_limit_pct,
+                "process_priority": cfg.process_priority,
+                "memory_budget_gb": cfg.memory_budget_gb,
+                "low_memory_mode": cfg.low_memory_mode,
+                "batch_concurrency": cfg.batch_concurrency,
+                "prevent_sleep": cfg.prevent_sleep,
+                "temp_dir": cfg.temp_dir or "",
+                "hardware": {
+                    "cpu_cores": self._cpu_cores,
+                    "ram_gb": self._ram_gb,
+                    "effective_threads": eff_threads,
+                    "effective_ram_gb": eff_ram,
+                    "effective_batch_concurrency": batch_conc,
+                    "effective_probe_parallelism": probe_par,
+                    "effective_av1an_workers": av1an_w,
+                    "est_peak_ram_gb": est_peak_gb,
+                },
+            }
+
+    def update_system_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
+        allowed = {
+            "cpu_limit_pct",
+            "process_priority",
+            "memory_budget_gb",
+            "low_memory_mode",
+            "batch_concurrency",
+            "prevent_sleep",
+            "temp_dir",
+        }
+        cleaned: dict[str, Any] = {}
+        for k, v in updates.items():
+            if k not in allowed:
+                continue
+            if k == "temp_dir":
+                s = str(v or "").strip()
+                if s:
+                    p = Path(s).expanduser()
+                    p.mkdir(parents=True, exist_ok=True)
+                    cleaned[k] = str(p)
+                else:
+                    cleaned[k] = None
+            else:
+                cleaned[k] = v
+        with self._lock:
+            merged = self._system_cfg.model_copy(update=cleaned)
+            # Validate via Pydantic
+            validated = VcompConfig.model_validate(merged.model_dump())
+            self._system_cfg = validated
+            save_config(validated)
+        snap = self.get_snapshot()
+        self._broadcast("snapshot", snap)
+        return self.get_system_settings()
+
+    def _apply_system_settings(self, config: VcompConfig) -> VcompConfig:
+        with self._lock:
+            sys_cfg = self._system_cfg
+        return config.model_copy(
+            update={
+                "cpu_limit_pct": sys_cfg.cpu_limit_pct,
+                "process_priority": sys_cfg.process_priority,
+                "memory_budget_gb": sys_cfg.memory_budget_gb,
+                "low_memory_mode": sys_cfg.low_memory_mode,
+                "batch_concurrency": sys_cfg.batch_concurrency,
+                "prevent_sleep": sys_cfg.prevent_sleep,
+                "temp_dir": sys_cfg.temp_dir,
+            }
+        )
+
+    def get_snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            sys_cfg = self._system_cfg
             return {
                 "scan_path": self._scan_path_str,
                 "scan_recursive": self._scan_recursive,
                 "is_running": self._running,
                 "is_paused": self._paused,
                 "ram_gb": self._ram_gb,
+                "cpu_cores": self._cpu_cores,
                 "hardware_budget": {
-                    "batch_concurrency": default_cfg.resolved_batch_concurrency(self._ram_gb),
-                    "probe_parallelism": default_cfg.resolved_probe_parallelism(self._ram_gb, 1920 * 1080),
-                    "av1an_workers_1080p": default_cfg.resolved_workers(self._ram_gb, 1920 * 1080),
+                    "batch_concurrency": sys_cfg.resolved_batch_concurrency(self._ram_gb),
+                    "probe_parallelism": sys_cfg.resolved_probe_parallelism(self._ram_gb, 1920 * 1080),
+                    "av1an_workers_1080p": sys_cfg.resolved_workers(self._ram_gb, 1920 * 1080),
                 },
+                "system_settings": self.get_system_settings(),
                 "tasks": [self._tasks[tid].model_dump() for tid in self._task_order],
             }
 
@@ -498,21 +583,25 @@ class StudioManager:
         return not self._cancel_event.is_set()
 
     def _run_worker(self, target_ids: list[str], config: VcompConfig, overrides: set[str]) -> None:
-        max_concurrent = config.resolved_batch_concurrency(self._ram_gb)
+        eff_init = self._apply_system_settings(config)
+        max_concurrent = eff_init.resolved_batch_concurrency(self._ram_gb)
+        if eff_init.prevent_sleep:
+            self._sleep_inhibitor.acquire()
         try:
             if max_concurrent <= 1 or len(target_ids) <= 1:
                 for tid in target_ids:
                     if not self._wait_if_paused():
                         break
-                    self._process_one(tid, config, overrides)
+                    self._process_one(tid, self._apply_system_settings(config), overrides)
             else:
                 def _run_if_active(tid: str) -> None:
                     if self._wait_if_paused():
-                        self._process_one(tid, config, overrides)
+                        self._process_one(tid, self._apply_system_settings(config), overrides)
 
                 with ThreadPoolExecutor(max_workers=max_concurrent) as pool:
                     list(pool.map(_run_if_active, target_ids))
         finally:
+            self._sleep_inhibitor.release()
             with self._lock:
                 self._running = False
                 self._paused = False

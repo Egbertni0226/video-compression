@@ -101,11 +101,71 @@ def detect_system_ram_gb() -> float | None:
     return None
 
 
-def popen_group_kwargs() -> dict[str, Any]:
-    """Return cross-platform Popen kwargs to isolate subprocess in its own process group."""
+def _lower_posix_priority() -> None:
+    """Lower subprocess scheduling priority on POSIX (macOS/Linux)."""
+    try:
+        os.nice(10)
+    except OSError:
+        pass
+
+
+def popen_group_kwargs(priority: str = "normal") -> dict[str, Any]:
+    """Return cross-platform Popen kwargs for process-group isolation and OS priority."""
     if sys.platform == "win32":
-        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)}
-    return {"start_new_session": True}
+        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        if priority == "low":
+            flags |= getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000)
+        elif priority == "high":
+            flags |= getattr(subprocess, "ABOVE_NORMAL_PRIORITY_CLASS", 0x00008000)
+        return {"creationflags": flags}
+
+    kwargs: dict[str, Any] = {"start_new_session": True}
+    if priority == "low":
+        kwargs["preexec_fn"] = _lower_posix_priority
+    return kwargs
+
+
+class SleepInhibitor:
+    """Cross-platform helper preventing idle system sleep during long encoding batches."""
+
+    def __init__(self) -> None:
+        self._proc: subprocess.Popen[Any] | None = None
+        self._active = False
+
+    def acquire(self) -> None:
+        if self._active:
+            return
+        self._active = True
+        try:
+            if sys.platform == "darwin" and shutil.which("caffeinate"):
+                self._proc = subprocess.Popen(
+                    ["caffeinate", "-i", "-w", str(os.getpid())],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            elif sys.platform == "win32":
+                ES_CONTINUOUS = 0x80000000
+                ES_SYSTEM_REQUIRED = 0x00000001
+                ctypes.windll.kernel32.SetThreadExecutionState(  # type: ignore[attr-defined]
+                    ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+                )
+        except Exception:
+            pass
+
+    def release(self) -> None:
+        if not self._active:
+            return
+        self._active = False
+        try:
+            if self._proc is not None:
+                if self._proc.poll() is None:
+                    self._proc.terminate()
+                self._proc = None
+            elif sys.platform == "win32":
+                ES_CONTINUOUS = 0x80000000
+                ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS)  # type: ignore[attr-defined]
+        except Exception:
+            pass
 
 
 def _win32_suspend_or_resume(pid: int, suspend: bool) -> None:

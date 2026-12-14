@@ -248,7 +248,8 @@ def search_optimal_crf(
     probes: list[ProbePoint] = []
     tested: dict[int, ProbePoint] = {}
 
-    with tempfile.TemporaryDirectory() as td:
+    custom_tmp = cfg.resolved_temp_dir()
+    with tempfile.TemporaryDirectory(dir=str(custom_tmp) if custom_tmp is not None else None) as td:
         td_path = Path(td)
         ref_clips: list[Path] = []
         def _run_cancellable(cmd: list[str]) -> None:
@@ -258,7 +259,7 @@ def search_optimal_crf(
                 cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
-                **popen_group_kwargs(),
+                **popen_group_kwargs(priority=cfg.process_priority),
             )
             if on_process is not None:
                 on_process(proc)

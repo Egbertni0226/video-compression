@@ -131,3 +131,60 @@ def test_web_scan_trailing_space_folder_and_quoted_paths(tmp_path: Path) -> None
         res = client.post("/api/scan", json={"path": str(spaced_dir), "recursive": True})
         assert res.status_code == 200
         assert Path(res.json()["scan_path"]).resolve() == resolved_target
+
+
+def test_system_settings_api_and_svtav1_resource_flags(tmp_path: Path, monkeypatch) -> None:
+    from vcomp.config import VcompConfig
+    from vcomp.encoders.ffmpeg_av1 import build_ffmpeg_command
+    from vcomp.probe import VideoInfo
+    from vcomp.profiles import build_svtav1_params
+
+    # Isolate config persistence to tmp_path so workspace vcomp.toml is untouched
+    monkeypatch.chdir(tmp_path)
+
+    cfg = VcompConfig(cpu_limit_pct=50, low_memory_mode=True, memory_budget_gb=8.0)
+    params = build_svtav1_params(cfg, fps=30.0)
+    assert "lp" in params
+    assert int(params["lp"]) >= 1
+    assert params.get("lookahead") == "33"
+    assert cfg.resolved_probe_parallelism(ram_gb=32.0, pixels=1920 * 1080) == 1
+
+    info = VideoInfo(
+        path=tmp_path / "in.mp4",
+        size_bytes=10_000_000,
+        duration=60.0,
+        width=1920,
+        height=1080,
+        fps=30.0,
+        video_codec="h264",
+        video_bitrate_kbps=1200.0,
+        audio_codec="aac",
+        audio_bitrate_kbps=128.0,
+    )
+    cmd = build_ffmpeg_command(info.path, tmp_path / "out.mp4", info, cfg)
+    assert "-threads" in cmd
+
+    app = create_app()
+    with TestClient(app) as client:
+        get_res = client.get("/api/system-settings")
+        assert get_res.status_code == 200
+        assert get_res.json()["cpu_limit_pct"] == 100
+
+        post_res = client.post(
+            "/api/system-settings",
+            json={
+                "cpu_limit_pct": 50,
+                "process_priority": "low",
+                "memory_budget_gb": 8,
+                "low_memory_mode": True,
+                "batch_concurrency": 1,
+                "prevent_sleep": True,
+                "temp_dir": str(tmp_path / "cache"),
+            },
+        )
+        assert post_res.status_code == 200
+        saved = post_res.json()
+        assert saved["cpu_limit_pct"] == 50
+        assert saved["process_priority"] == "low"
+        assert saved["low_memory_mode"] is True
+        assert (tmp_path / "vcomp.toml").exists()

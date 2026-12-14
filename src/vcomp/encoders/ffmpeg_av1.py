@@ -37,6 +37,7 @@ def build_ffmpeg_command(
     color_args = build_color_args(info)
     audio_args = build_audio_args(info, config)
 
+    cpu_threads = config.resolved_cpu_threads()
     cmd = [
         "ffmpeg",
         "-y",
@@ -46,11 +47,15 @@ def build_ffmpeg_command(
         "-progress",
         "pipe:1",
         "-nostats",
+    ]
+    if cpu_threads is not None:
+        cmd.extend(["-threads", str(cpu_threads)])
+    cmd.extend([
         "-i",
         str(input_path),
         "-map",
         "0:v:0",
-    ]
+    ])
     if info.has_audio:
         cmd.extend(["-map", "0:a:0?"])
     if config.container == ContainerFormat.MKV and info.subtitle_streams:
@@ -105,7 +110,7 @@ def encode_practical(
         stderr=subprocess.PIPE,
         text=True,
         bufsize=1,
-        **popen_group_kwargs(),
+        **popen_group_kwargs(priority=config.process_priority),
     )
     if on_process is not None:
         on_process(proc)
